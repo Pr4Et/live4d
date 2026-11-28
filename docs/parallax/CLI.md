@@ -315,6 +315,11 @@ Live acquisition uses `python -m live4d --config pipeline.yaml`; see [the guide]
 | `--precompute-obf-weights` | `False` | Build OBF's weights (its Gram: they depend on the probe, the bright-field pixels, the rotation and the output grid, not on the data) from the start and again after every retune, a step at a time beside the frames, so that choosing OBF in the viewer's channel list needs only a sweep of the frames held. The viewer's 'OBF weights' checkbox. |
 | `--compute-obf` | `False` | Reconstruct OBF from the start, as choosing it in the viewer's channel list does: the live channel `obf` and parallax_obf.npy, on the parallax output grid, for a run without a viewer. It follows the frames the store holds within --obf-share of the branch's time; slower than the frames, it lags and shows each position's newest frame. |
 | `--obf-share` | `0.4` | The share of the parallax branch's time OBF may take, on its stream: after each batch, this fraction of the time since the previous one (0.5-50 ms), saved up into steps of 8 ms, and of the live tick's period once no batch comes. Live, the share shrinks while the branch is busy. OBF keeps up with the frames when its rate times this share exceeds the frame rate. |
+| `--autotune` | `off` | Fit C10, C12/phi12 and the rotation to the shifts between the virtual bright-field images of the frames held, every --autotune-every seconds. measure: show the fit (± its error) beside the viewer's sliders; follow: also apply a valid fit that moved past a threshold, as moving the sliders would (moving one by hand drops back to measure). The viewer's 'fit aberrations' and 'apply fit' switches. |
+| `--autotune-params` | `['c10', 'c12', 'rotation']` | What follow mode applies: c10, c12 (C12 with phi12) and/or rotation. |
+| `--autotune-share` | `0.25` | The share of the parallax branch's time the fit may take, as --obf-share. |
+| `--autotune-every` | `2.0` | Seconds between the starts of two fits. |
+| `--autotune-rows` | `0` | Fit the N most recently written scan rows (0: the whole field); fewer rows follow the microscope faster. |
 
 ## `python scripts/session_report.py`
 

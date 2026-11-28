@@ -408,7 +408,7 @@ class ParallaxOp(hs.Operator):
                 self.release(int(batch.batch_id), self.consumer)
 
 
-#: service mode's clock for the parallax branch (OBF takes `obf_share` of each period)
+#: service mode's clock for the parallax branch (OBF and autotune take their shares of a period)
 PARALLAX_TICK = timedelta(milliseconds=50)
 
 
@@ -429,8 +429,8 @@ class ParallaxTickOp(hs.Operator):
 
 class TickedParallaxOp(ParallaxOp):
     """`ParallaxOp` that also runs on `ParallaxTickOp`'s ticks: then it applies queued tuning and,
-    once no batch has come for two ticks, advances OBF (`ParallaxRuntime.idle`) on the same
-    runtime stream, inside the callback; while batches come, OBF advances with them. Batches are
+    once no batch has come for two ticks, advances autotune and OBF (`ParallaxRuntime.idle`) on
+    the same runtime stream, inside the callback; while batches come, they advance with them. Batches are
     handled as `ParallaxOp` handles them; release and completion follow batches only."""
     tick = hs.Input("tick", hs.pyobject)
 
@@ -450,5 +450,4 @@ class TickedParallaxOp(ParallaxOp):
             idle = self.last_batch is None or time.monotonic() - self.last_batch > 2 * tick
             _, execution_context = self._runtime_stream(ctx)
             with execution_context():
-                share = self.runtime.settings["obf_share"]
-                self.runtime.idle(tick * share if idle else 0.0)
+                self.runtime.idle(tick if idle else 0.0)

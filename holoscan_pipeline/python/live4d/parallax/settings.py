@@ -11,7 +11,9 @@ DEFAULTS = dict(
     out_dir="out", live_endpoint="", live_every=0.2, live_every_rows=0,
     viewer_port=0, viewer_host="127.0.0.1",
     compute_obf=False, precompute_obf_weights=False, obf_share=0.4,
-    sync=None, render_bin=1, phase_flip_polarity="phase", phase_flip_keep_amplitude=None)
+    sync=None, render_bin=1, phase_flip_polarity="phase", phase_flip_keep_amplitude=None,
+    autotune="off", autotune_params=("c10", "c12", "rotation"), autotune_share=0.25,
+    autotune_every=2.0, autotune_rows=0)
 
 
 def validate(settings):
@@ -68,6 +70,22 @@ def validate(settings):
         raise ValueError("parallax.obf_share must be in (0, 1]")
     if (values["compute_obf"] or values["precompute_obf_weights"]) and values["accumulate"] != "latest":
         raise ValueError("parallax OBF requires accumulate: latest")
+    if values["autotune"] not in ("off", "measure", "follow"):
+        raise ValueError("parallax.autotune must be off, measure or follow")
+    params = values["autotune_params"]
+    if (not isinstance(params, (list, tuple)) or not params
+            or set(params) - {"c10", "c12", "rotation"} or len(set(params)) != len(params)):
+        raise ValueError("parallax.autotune_params: some of c10, c12, rotation")
+    share = values["autotune_share"]
+    if type(share) not in (int, float) or not 0 < share <= 1:
+        raise ValueError("parallax.autotune_share must be in (0, 1]")
+    every = values["autotune_every"]
+    if type(every) not in (int, float) or not math.isfinite(every) or every < 0:
+        raise ValueError("parallax.autotune_every must be a nonnegative number of seconds")
+    if type(values["autotune_rows"]) is not int or values["autotune_rows"] < 0:
+        raise ValueError("parallax.autotune_rows must be a nonnegative integer")
+    if values["autotune"] != "off" and values["accumulate"] != "latest":
+        raise ValueError("parallax autotune requires accumulate: latest")
     if values["save_passes_dtype"] not in ("float32", "float16"):
         raise ValueError("Invalid parallax.save_passes_dtype")
     if values["suppress_nyquist"] not in ("auto", "on", "off"):

@@ -28,8 +28,10 @@ def publish_snapshot(publisher, acc: Accumulator, *, final: bool = False) -> Non
         publisher.publish(acc.result(), final=final)
 
 
-#: OBF's device time per batch at least and at most (`BatchSink.obf_share`)
+#: a follower's (OBF's, autotune's) device time per batch at least and at most (its share)
 OBF_MIN_S, OBF_MAX_S = 0.0005, 0.05
+#: the followers of an accumulator the sink steps, in order: the live fit, then OBF
+FOLLOWERS = ("autotune", "obf")
 #: OBF's budget is saved up over batches into steps of at least this long: a step's own cost
 #: (gathering the positions, launching the deposit) is then a small part of it, and the branch
 #: still stalls for far less than it takes to fill the receiver's publication window
@@ -54,15 +56,21 @@ class BatchSink:
     LOAD_HIGH of their intervals (live only) and grows back below LOAD_LOW. A stall of the branch
     fills the receiver's publication window and then the source's buffers within tens of ms, so the
     branch must keep up batch by batch, not only on average. The shares are saved up into steps of
-    OBF_STEP_S, so that at a high frame rate OBF steps every few batches, efficiently."""
+    OBF_STEP_S, so that at a high frame rate OBF steps every few batches, efficiently.
+
+    The live fit of the geometry (`acc.autotune`, `live4d.parallax.autotune`) follows the same
+    rules with its own `autotune_share` and credit, and the same load scale. At most one of the
+    two steps per batch, the fit first, so the branch stalls for one step at a time."""
 
     def __init__(self, acc: Accumulator, *, print_every: int = 50, live_publisher=None,
-                 live_every: float = 0.2, live_every_rows: int = 0, obf_share: float = 0.4):
+                 live_every: float = 0.2, live_every_rows: int = 0, obf_share: float = 0.4,
+                 autotune_share: float = 0.25):
         self.print_every = print_every
         self.live_publisher = live_publisher
         self.obf_share = float(obf_share)
-        self.obf_scale = 1.0       # OBF's share scaled down while the branch is busy
-        self._obf_credit = 0.0     # OBF's budget saved up towards a step of OBF_STEP_S, s
+        self.shares = {"autotune": float(autotune_share), "obf": self.obf_share}
+        self.obf_scale = 1.0       # the followers' shares scaled down while the branch is busy
+        self._credit = dict.fromkeys(FOLLOWERS, 0.0)   # saved up towards a step of OBF_STEP_S, s
         self._busy = self._span = 0.0   # this load window's batch time and intervals, s
         self._fed = None           # when the previous batch arrived here (offline: the interval)
         self._live_every_rows = int(live_every_rows)
@@ -134,15 +142,20 @@ class BatchSink:
         self._batches += 1
         self._frames += n
         publishing = self._snapshot_due()
-        obf = getattr(self.acc, "obf", None)
-        if obf is not None:
-            obf.share_scale = self.obf_scale
-            self._obf_credit = min(self._obf_credit + self._obf_budget(gap, queued_s, publishing),
-                                   OBF_MAX_S)
-            if self._obf_credit >= OBF_STEP_S:
+        stepped = False
+        for name in FOLLOWERS:
+            follower = getattr(self.acc, name, None)
+            if follower is None:
+                continue
+            follower.share_scale = self.obf_scale
+            credit = self._credit[name] + self._budget(self.shares[name], gap, queued_s,
+                                                       publishing)
+            self._credit[name] = min(credit, OBF_MAX_S)
+            if not stepped and self._credit[name] >= OBF_STEP_S:
                 with ACC_LOCK:
-                    obf.step(self._obf_credit)
-                self._obf_credit = 0.0
+                    follower.step(self._credit[name])
+                self._credit[name] = 0.0
+                stepped = True
         self._last = time.perf_counter()
         if self.telemetry is not None:
             self.telemetry.record(n, entered, self._last)
@@ -166,19 +179,24 @@ class BatchSink:
             return self._frames - self._last_pub_frames >= self._rows_frames
         return self._throttle.ready()
 
-    def _obf_budget(self, gap, queued_s, publishing: bool) -> float:
-        """OBF's device time for this batch, s: `obf_share` of the interval times `obf_scale`,
-        within [OBF_MIN_S, OBF_MAX_S]; none while the branch is behind (the batch waited longer
-        than the interval), when this batch also publishes a snapshot, or at a zero scale."""
+    def _budget(self, share: float, gap, queued_s, publishing: bool) -> float:
+        """A follower's device time for this batch, s: `share` of the interval times
+        `obf_scale`, within [OBF_MIN_S, OBF_MAX_S]; none while the branch is behind (the batch
+        waited longer than the interval), when this batch also publishes a snapshot, or at a
+        zero scale or share."""
         behind = queued_s is not None and gap is not None and queued_s > gap
-        if behind or publishing or self.obf_scale <= 0:
+        if behind or publishing or self.obf_scale <= 0 or share <= 0:
             return 0.0
-        budget = self.obf_scale * self.obf_share * (OBF_MAX_S if gap is None else gap)
+        budget = self.obf_scale * share * (OBF_MAX_S if gap is None else gap)
         return min(max(budget, OBF_MIN_S), OBF_MAX_S)
+
+    def _obf_budget(self, gap, queued_s, publishing: bool) -> float:
+        """OBF's device time for this batch (`_budget` at `obf_share`)."""
+        return self._budget(self.obf_share, gap, queued_s, publishing)
 
     def _pace_load(self, busy_s: float, interval_s: float | None) -> None:
         """Track the branch's load, its batches' time over their source intervals (live only),
-        and scale OBF's share: halved (then zero below 1/16) above LOAD_HIGH, grown back by a
+        and scale the followers' shares: halved (then zero below 1/16) above LOAD_HIGH, grown back by a
         quarter below LOAD_LOW, once per LOAD_WINDOW_S of intervals."""
         if interval_s is None or interval_s <= 0:
             return

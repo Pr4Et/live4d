@@ -28,6 +28,8 @@ aside summary { font-size: 11px; text-transform: uppercase; letter-spacing: .06e
 aside summary:hover { color: var(--fg); }
 .tune input[type=range] { flex: 1; width: auto; }
 .tune input[type=number] { width: 72px; }
+.tune .fitval { font-size: 11px; color: var(--muted); min-width: 7.5em; text-align: right; white-space: nowrap; }
+.tune .fitval.valid { color: var(--fg); }
 .tune > label:first-child { flex: none; width: 62px; }
 .row { display: flex; align-items: center; gap: 6px; margin: 5px 0; }
 .row > label:first-child { flex: 1; }
@@ -652,11 +654,13 @@ function updateMeta() {
   dots.push([$("chdot"), S.base]);
   for (const [el, n] of dots) {
     const state = m[`${n}_state`], age = m[`${n}_age_s`], pend = m[`${n}_pending`];
-    el.style.background = state === "live" || state === "ready" ? "var(--ok)" : state === "error" ? "var(--bad)"
+    el.style.background = state === "live" || state === "ready" ? "var(--ok)"
+      : state === "error" || state === "invalid" ? "var(--bad)"
       : state === undefined || state === "off" ? "transparent" : "var(--muted)";
     el.title = state === undefined ? "" : [state, age >= 1 ? `image ${age.toFixed(0)} s old` : "",
       pend ? `${pend.toLocaleString()} positions pending` : ""].filter(Boolean).join(" · ");
   }
+  showFit(m);
   const hist = S.latest ? S.latest.history : [];
   $("scrub").max = Math.max(0, hist.length - 1);
   $("scrub").value = S.paused && hist.includes(st.seq) ? hist.indexOf(st.seq) : $("scrub").max;
@@ -665,6 +669,22 @@ function updateMeta() {
   for (const k of ["hp", "lp"]) {
     $(`${k}_o`).textContent = S[`${k}A`] ? `${S[`${k}A`]} ${u}` : "off";
     if (document.activeElement !== $(k)) $(k).value = positionOf(k, S[`${k}A`]);
+  }
+}
+// the live fit of the geometry (parallax.autotune): its value ± σ beside each slider
+function showFit(m) {
+  const a = m.autotune, fit = a && a.fit;
+  for (const el of document.querySelectorAll("[data-fit]")) {
+    const f = fit && fit[el.dataset.fit], d = DIGITS[el.dataset.fit] ?? 2;
+    el.textContent = f ? `fit ${f.value.toFixed(d)} ± ${f.sigma.toFixed(d)}` : "";
+    el.classList.toggle("valid", !!(f && a.valid));
+    el.title = !a ? "" : [
+      a.mode === "follow" ? "autotune: follow (applied past a threshold)" : `autotune: ${a.mode}`,
+      f ? `median of the last ${a.n} valid fits, rms ${a.rms_px} scan px, rows ${a.rows[0]}–${a.rows[1]}` : "no valid fit yet",
+      a.valid === false ? `last fit not valid: ${(a.reasons || []).join("; ")}` : "",
+      "autotune_age_s" in m ? `last fit ${m.autotune_age_s.toFixed(0)} s ago` : "",
+      a.fit_s !== undefined ? `${(1000 * a.fit_s).toFixed(0)} ms of work` : "",
+      a.note || ""].filter(Boolean).join("\n");
   }
 }
 function onState(st) {
@@ -961,7 +981,8 @@ function buildTune() {
     row.className = "row tune";
     row.innerHTML = `<label title="${prm.label} (${prm.unit}); from the command line: ${init}">${prm.label}</label>` +
       `<input type="range" min="${init - prm.span}" max="${init + prm.span}" step="${prm.step}">` +
-      `<input type="number" step="${prm.step}"><span class="muted">${prm.unit}</span>`;
+      `<input type="number" step="${prm.step}"><span class="muted">${prm.unit}</span>` +
+      `<span class="fitval mono" data-fit="${prm.name}"></span>`;
     const [slider, field] = row.querySelectorAll("input");
     slider.dataset.name = field.dataset.name = prm.name;
     slider.addEventListener("input", () => { field.value = (+slider.value).toFixed(DIGITS[prm.name] ?? 2); sendTune({[prm.name]: +slider.value}); });

@@ -187,7 +187,8 @@ def test_control_obf_weights_and_channel():
         sink.feed(frames[s:s + 40], np.arange(s, min(s + 40, _NPOS)))
     state = control.state()
     assert getattr(acc, "obf", None) is None
-    assert [(w["name"], w["value"]) for w in state["switches"]] == [("obf_weights", False)]
+    assert [(w["name"], w["value"]) for w in state["switches"]] == [
+        ("obf_weights", False), ("autotune", False), ("autotune_follow", False)]
     assert [(c["name"], c["active"]) for c in state["channels"]] == [("obf", False)]
     try:
         state = control.update({"obf_weights": True})            # the weights only

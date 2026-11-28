@@ -387,9 +387,10 @@ class ParallaxAccumulator:
         self._fill_min = torch.full((), _NO_ID, dtype=torch.long, device=self.device)
         self._store: torch.Tensor | None = None     # "latest": newest raw BF values per position
         self._store_kind: str | None = None
-        # OBF ("latest"): a tracker (live4d.parallax.obf) its owner steps reads the store; the hot
-        # path only hands it the batch's ids, on the host.
+        # OBF and autotune ("latest"): trackers (live4d.parallax.obf, .autotune) their owner steps
+        # read the store; the hot path only hands them the batch's ids, on the host.
         self.obf = None
+        self.autotune = None
 
         # Passes (one scan of the area each, in raster order): "reset" / "swap" restart the image
         # at each pass and keep the last completed one as the front (`_close_pass`);
@@ -534,9 +535,13 @@ class ParallaxAccumulator:
         if self.wrap_ids:
             idx = idx + self._id_offset
         self._max_id = torch.maximum(self._max_id, idx.max())
-        if self.obf is not None:              # OBF's marks, on the host (live ids arrive there)
+        if self.obf is not None or self.autotune is not None:
+            # the trackers' marks, on the host (live ids arrive there)
             host = ids.cpu().numpy() if isinstance(ids, torch.Tensor) else np.asarray(ids)
-            self.obf.mark(host.astype(np.int64) + (self._id_offset if self.wrap_ids else 0))
+            host = host.astype(np.int64) + (self._id_offset if self.wrap_ids else 0)
+            for tracker in (self.obf, self.autotune):
+                if tracker is not None:
+                    tracker.mark(host)
         return idx
 
     def _accumulate_into(self, f: torch.Tensor, ids) -> None:
@@ -840,6 +845,8 @@ class ParallaxAccumulator:
         if self._track:
             meta["passes_completed"] = self.passes_completed
             meta["late_frames"] = self.late_frames
+        if self.autotune is not None:     # the live fit of the geometry
+            meta.update(self.autotune.meta())
         if self.obf is not None:          # OBF's latest image, as it is (never waited for)
             meta.update(self.obf.meta())
             if self.obf.enabled:
@@ -881,9 +888,10 @@ class ParallaxAccumulator:
         return {k: self.binned(v) for k, v in out.items()}
 
     def close(self) -> None:
-        """Stop what follows the accumulator (OBF) and free its buffers."""
-        if self.obf is not None:
-            self.obf.close()
+        """Stop what follows the accumulator (OBF, autotune) and free its buffers."""
+        for tracker in (self.obf, self.autotune):
+            if tracker is not None:
+                tracker.close()
 
     def perf_stats(self) -> dict | None:
         """Per-stage timing for the run, or None if measurement was off."""
