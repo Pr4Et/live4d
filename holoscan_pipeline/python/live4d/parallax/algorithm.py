@@ -21,6 +21,7 @@ from live4d.algorithms.parallax.config import (
     join_negative_floats,
     missing_acquisition_args,
     readout_from_args,
+    resolve_sync,
 )
 from live4d.algorithms.parallax.engine import (
     ParallaxAccumulator,
@@ -100,6 +101,7 @@ class ParallaxAlgorithm(Algorithm):
         )
 
     def build(self, args: argparse.Namespace) -> Accumulator:
+        resolve_sync(args)
         cfg, geo = self._geometry(args)
 
         rot_deg = 0.0 if cfg.rotation_angle is None else float(np.rad2deg(cfg.rotation_angle))
@@ -107,7 +109,8 @@ class ParallaxAlgorithm(Algorithm):
                       else f"({cfg.probe_center[0]:.4g}, {cfg.probe_center[1]:.4g})")
         print(f"[parallax] BF pixels = {geo.n_bf}, "
               f"C10 = {cfg.aberration_coefs.get('C10', 0.0):.4g} Å, rotation = {rot_deg:.4g}°, "
-              f"max |shift| = {int(np.abs(geo.shifts).max())} px, upsampling = {cfg.upsampling_factor}, "
+              f"max |shift| = {int(np.abs(geo.shifts).max())} px, upsampling = {geo.upsampling_factor:g} "
+              f"({geo.upsampled_scan_gpts[0]}x{geo.upsampled_scan_gpts[1]}), "
               f"angular sampling = {cfg.angular_sampling[0]:.4g} mrad/px, disk center = {center_str}"
               f"{', columns flipped' if cfg.flip_cols else ''}, frame mean "
               f"{'subtracted' if getattr(args, 'subtract_frame_mean', False) else 'kept'}",
@@ -129,7 +132,8 @@ class ParallaxAlgorithm(Algorithm):
                                   wrap_ids=mode != "scan",
                                   subtract_frame_mean=getattr(args, "subtract_frame_mean", False),
                                   track_passes=bool(getattr(args, "save_passes", False)),
-                                  pass_average=getattr(args, "pass_average", 1.0))
+                                  pass_average=getattr(args, "pass_average", 1.0),
+                                  render_bin=getattr(args, "render_bin", 1))
         if mode == "latest":
             itemsize = 4 if getattr(args, "dtype", "uint16") == "uint32" else 2
             print(f"[parallax] accumulate=latest: keeping the newest frame per scan position "

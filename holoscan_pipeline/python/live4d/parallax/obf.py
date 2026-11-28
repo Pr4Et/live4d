@@ -434,7 +434,7 @@ class ObfTracker:
         if self._base is not None:
             return
         cfg = self.acc.readout_config
-        u = int(geometry.upsampling_factor)
+        u = geometry.upsampling_factor
         base, _ = fourier_filters(
             geometry.upsampled_scan_gpts, geometry.upsampled_scan_sampling,
             geometry.wavelength, geometry.aberration_coefs, q_lowpass=cfg.q_lowpass,
@@ -549,14 +549,15 @@ class ObfTracker:
         probe's radius (the largest parallax shift) and a margin is covered."""
         ny, nx = self.scan_shape
         geometry = self._geometry
-        u = int(geometry.upsampling_factor)
+        u = float(geometry.upsampling_factor)
+        nyu = int(geometry.upsampled_scan_gpts[0])
         shifts = np.asarray(geometry.shifts, dtype=np.float64)
         reach = int(np.ceil(np.hypot(shifts[:, 0], shifts[:, 1]).max() / u)) + _REACH_MARGIN
         missing = np.concatenate(([0], np.cumsum(~self._seen.reshape(ny, nx).all(axis=1))))
         rows = np.arange(ny)
         lo, hi = np.clip(rows - reach, 0, ny), np.clip(rows + reach + 1, 0, ny)
         near = missing[hi] - missing[lo] > 0         # a scan row within reach is not covered
-        return ~near[np.arange(ny * u) // u]
+        return ~near[np.minimum(np.arange(nyu) * ny // nyu, ny - 1)]    # each row's scan row
 
     def _renew_due(self) -> bool:
         """New means: while few are held, each time they double; else when they drifted."""
@@ -609,6 +610,8 @@ class ObfTracker:
             return False
         t0 = time.perf_counter()
         image = setup.image(self._buffer, self._base).float().cpu().numpy()
+        if self.acc.readout_config.phase_flip_polarity == "bright_field":
+            image = -image                   # displayed like the phase-flipped channel
         self._image_s = time.perf_counter() - t0
         self._held_count = int(self._held.sum())
         covered = int((self._held & self._seen).sum())

@@ -725,7 +725,9 @@ class ObfSetup:
         reach = np.asarray(reach)
 
         sampling = np.asarray(geometry.upsampled_scan_sampling, dtype=np.float64)
-        scan_sampling = sampling * int(geometry.upsampling_factor)
+        scan_sampling = np.asarray(getattr(geometry, "scan_sampling", (0.0, 0.0)), np.float64)
+        if not (scan_sampling > 0).all():             # a geometry without its scan step
+            scan_sampling = sampling * float(geometry.upsampling_factor)
         ny, nx = (int(n) for n in geometry.scan_shape)
         iy, ix = np.divmod(np.arange(ny * nx), nx)
         positions_A = np.stack((iy * scan_sampling[0], ix * scan_sampling[1]), -1)

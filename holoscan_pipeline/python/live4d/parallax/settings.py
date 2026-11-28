@@ -10,7 +10,8 @@ DEFAULTS = dict(
     accumulate="scan", pass_average=1.0, save_passes=False, save_passes_dtype="float32",
     out_dir="out", live_endpoint="", live_every=0.2, live_every_rows=0,
     viewer_port=0, viewer_host="127.0.0.1",
-    compute_obf=False, precompute_obf_weights=False, obf_share=0.4)
+    compute_obf=False, precompute_obf_weights=False, obf_share=0.4,
+    sync=None, render_bin=1, phase_flip_polarity="phase", phase_flip_keep_amplitude=None)
 
 
 def validate(settings):
@@ -34,7 +35,21 @@ def validate(settings):
     for key in ("energy", "semiangle", "angular_sampling", "scan_sampling", "lowpass", "highpass"):
         if values[key] is not None and values[key] <= 0:
             raise ValueError(f"parallax.{key} must be positive")
-    for key, low, high in (("upsampling", 1, 64), ("butterworth_order", 1, 128),
+    for key in ("upsampling", "sync"):
+        value = values[key]
+        if value is None and key == "sync":
+            continue
+        if type(value) not in (int, float) or not math.isfinite(value) or not 1 <= value <= 64:
+            raise ValueError(f"parallax.{key} must be a number between 1 and 64")
+    if values["sync"] is not None and values["enabled"] and not values["defocus"]:
+        raise ValueError("parallax.sync keeps the sign of parallax.defocus: give a nonzero defocus")
+    if values["phase_flip_polarity"] not in ("phase", "bright_field"):
+        raise ValueError("parallax.phase_flip_polarity must be phase or bright_field")
+    keep = values["phase_flip_keep_amplitude"]
+    if keep is not None and keep != "auto" and (
+            type(keep) not in (int, float) or not math.isfinite(keep) or keep <= 0):
+        raise ValueError("parallax.phase_flip_keep_amplitude must be auto or a positive q (1/Å)")
+    for key, low, high in (("render_bin", 1, 64), ("butterworth_order", 1, 128),
                             ("live_every_rows", 0, 2147483647), ("viewer_port", 0, 65535)):
         if type(values[key]) is not int or not low <= values[key] <= high:
             raise ValueError(f"Invalid parallax.{key}")

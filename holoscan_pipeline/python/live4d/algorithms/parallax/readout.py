@@ -34,7 +34,8 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-__all__ = ["ReadoutConfig", "Readout", "quadratic_aberration_surface", "fourier_filters"]
+__all__ = ["ReadoutConfig", "Readout", "quadratic_aberration_surface", "fourier_filters",
+           "amplitude_crossover"]
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,12 @@ class ReadoutConfig:
     butterworth_order: int = 12
     suppress_nyquist: bool | None = None    # None → on when upsampling_factor > 1
     band_limit: bool = False                # clamp the low-pass at 2α/λ (needs semiangle_cutoff)
+    # the phase flip's sign: "phase" (sign sin χ: phase contrast positive) or "bright_field"
+    # (−sign sin χ: scatterers dark, the raw bright field's polarity, the shadow montage's)
+    phase_flip_polarity: str = "phase"
+    # keep the amplitude-dominated low frequencies unflipped below this crossover q_c (1/Å), or
+    # "auto": 1/√(4λ|C10|), where |sin χ| = |cos χ| (`amplitude_crossover`)
+    phase_flip_keep_amplitude: float | str | None = None
 
 
 def quadratic_aberration_surface(alpha, phi, wavelength: float, aberration_coefs: dict):
@@ -61,16 +68,36 @@ def quadratic_aberration_surface(alpha, phi, wavelength: float, aberration_coefs
     return np.pi / wavelength * alpha**2 * (C10 + C12 * np.cos(2.0 * (phi - phi12)))
 
 
+def amplitude_crossover(wavelength: float, aberration_coefs: dict, keep) -> float | None:
+    """q_c (1/Å) of `ReadoutConfig.phase_flip_keep_amplitude`: a number as given, "auto" →
+    1/√(4λ|C10|), where χ = π/4 and amplitude (cos χ) and phase (sin χ) transfer equally; None
+    when off or at C10 = 0."""
+    if keep is None:
+        return None
+    if keep == "auto":
+        c10 = abs(float(aberration_coefs.get("C10", 0.0)))
+        return 1.0 / np.sqrt(4 * wavelength * c10) if c10 > 0 else None
+    return float(keep)
+
+
 def fourier_filters(gpts, sampling, wavelength: float, aberration_coefs: dict, *,
                     q_lowpass=None, q_highpass=None, butterworth_order: int = 12,
-                    suppress_nyquist: bool = False, band_limit_q: float | None = None):
+                    suppress_nyquist: bool = False, band_limit_q: float | None = None,
+                    polarity: str = "phase", keep_amplitude_q: float | None = None):
     """`(base, flip)` real Fourier multipliers on a `gpts` grid with real-space `sampling` (Å).
 
     `base` holds the Butterworth / band-limit / Nyquist terms (None when it would be all ones);
-    `flip` is `sign(sin χ(q))`. Built in float64 on the host: χ(q) reaches tens of radians, so the
-    sign is ill-conditioned at its zero crossings and should not depend on the device precision.
-    Frequencies are unrotated: the scan/detector rotation belongs to the detector k-grid only.
+    `flip` is `sign(sin χ(q))`, times −1 for the "bright_field" polarity. With `keep_amplitude_q`
+    = q_c, where the flip's first lobe is −1 (it would invert the raw contrast: underfocus for
+    "phase", overfocus for "bright_field") it is multiplied by −cos(πq²/2q_c²) for q² ≤ 2q_c²,
+    which leaves the amplitude-dominated low frequencies as they are and crosses over smoothly
+    (Seifer et al.'s shadow-montage CTF correction in overfocus, here in physical units).
+    Built in float64 on the host: χ(q) reaches tens of radians, so the sign is ill-conditioned at
+    its zero crossings and should not depend on the device precision. Frequencies are
+    unrotated: the scan/detector rotation belongs to the detector k-grid only.
     """
+    if polarity not in ("phase", "bright_field"):
+        raise ValueError(f"phase-flip polarity must be 'phase' or 'bright_field', not {polarity!r}")
     # the reference's `spatial_frequencies` naming: "qx" runs along axis 0, "qy" along axis 1
     ny, nx = gpts
     qxa, qya = np.meshgrid(np.fft.fftfreq(ny, sampling[0]), np.fft.fftfreq(nx, sampling[1]),
@@ -80,6 +107,13 @@ def fourier_filters(gpts, sampling, wavelength: float, aberration_coefs: dict, *
 
     flip = np.sign(np.sin(quadratic_aberration_surface(q * wavelength, theta, wavelength,
                                                        aberration_coefs)))
+    if polarity == "bright_field":
+        flip = -flip
+    c10 = float(aberration_coefs.get("C10", 0.0))
+    first_lobe = np.sign(c10) * (1 if polarity == "phase" else -1)
+    if keep_amplitude_q and first_lobe < 0:
+        r = q**2 / keep_amplitude_q**2
+        flip = np.where(r <= 2, flip * -np.cos(np.pi / 2 * r), flip)
 
     base = np.ones((ny, nx))
     if band_limit_q is not None:
@@ -106,11 +140,13 @@ class Readout:
         self.device = device
         self._nyu, self._nxu = (int(n) for n in geometry.upsampled_scan_gpts)
         self._ny, self._nx = (int(n) for n in geometry.scan_shape)
-        u = int(geometry.upsampling_factor)
+        u = geometry.upsampling_factor
 
-        # visited mask (Ny*Nx) → comb on the upsampled torus
+        # visited mask (Ny*Nx) → comb on the upsampled torus, at each position's output pixel
+        yoff, xoff = geometry.scan_offsets()
         iy, ix = np.divmod(np.arange(self._ny * self._nx), self._nx)
-        self._comb = torch.as_tensor((iy * u) * self._nxu + ix * u, dtype=torch.long, device=device)
+        self._comb = torch.as_tensor(yoff[iy] * self._nxu + xoff[ix], dtype=torch.long,
+                                     device=device)
 
         # each BF pixel's deposit offset on the torus
         shifts = np.asarray(geometry.shifts)
@@ -127,7 +163,9 @@ class Readout:
             geometry.upsampled_scan_gpts, geometry.upsampled_scan_sampling, geometry.wavelength,
             geometry.aberration_coefs, q_lowpass=config.q_lowpass, q_highpass=config.q_highpass,
             butterworth_order=config.butterworth_order, suppress_nyquist=suppress,
-            band_limit_q=band_q)
+            band_limit_q=band_q, polarity=config.phase_flip_polarity,
+            keep_amplitude_q=amplitude_crossover(geometry.wavelength, geometry.aberration_coefs,
+                                                 config.phase_flip_keep_amplitude))
         self._base = None if base is None else torch.as_tensor(base, dtype=torch.float32,
                                                                device=device)
         if config.phase_flip:

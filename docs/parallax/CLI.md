@@ -289,7 +289,8 @@ Live acquisition uses `python -m live4d --config pipeline.yaml`; see [the guide]
 | `--rotation` | `None` | Scan/detector rotation (degrees). Required. |
 | `--c12` | `None` | Target astigmatism magnitude C12 (Å). Config default: 0. |
 | `--phi12` | `None` | Target astigmatism angle phi12 (degrees). Config default: 0. |
-| `--upsampling` | `None` | Output-grid upsampling (finer grid → finer shifts). Config default: 1. |
+| `--upsampling` | `None` | Output-grid upsampling U >= 1 (finer grid → finer shifts); may be fractional: a round(N·U) grid of step/U pixels, each scan position rounded to its nearest pixel. Config default: 1. |
+| `--sync` | `None` | Shadow-montage synchronization Ns (Seifer et al.): sets --upsampling to Ns and \|C10\| to scan-sampling / (Ns · angular-sampling), so each detector pixel's shift is one output pixel; the sign of --defocus is kept. Ns may be fractional. |
 | `--energy` | `None` | Beam energy (eV; 300 kV = 300000). Required. |
 | `--semiangle` | `None` | Probe convergence semiangle, the bright-field cutoff (mrad). Required. |
 | `--angular-sampling` | `None` | Detector angular sampling (mrad/px, isotropic) of the mode actually running (binned or not). Required. |
@@ -308,6 +309,9 @@ Live acquisition uses `python -m live4d --config pipeline.yaml`; see [the guide]
 | `--butterworth-order` | `12` | Steepness of the Butterworth low/high-pass edges. |
 | `--suppress-nyquist` | `auto` | Zero the Nyquist row/column of the output (auto: on when --upsampling > 1). |
 | `--band-limit` | `False` | Clamp the low-pass at the parallax band limit 2*alpha/lambda. |
+| `--phase-flip-polarity` | `phase` | The phase-flipped channel's sign (and OBF's, to match): phase = sign(sin chi), phase contrast positive; bright_field = its negative, scatterers dark as in the raw bright field (the shadow montage's). |
+| `--phase-flip-keep-amplitude` | `None` | Leave the amplitude-dominated low frequencies unflipped: where the flip's first lobe would invert the raw contrast, multiply it by -cos(pi q^2 / 2 q_c^2) up to q^2 = 2 q_c^2 (the shadow montage's overfocus correction, in physical units). Q = q_c in 1/Å; auto = 1/sqrt(4 lambda \|C10\|), where \|sin chi\| = \|cos chi\|. |
+| `--render-bin` | `1` | Average the live channels and saved images (OBF included) over B x B output pixels, after the filters. B must divide the output grid. |
 | `--precompute-obf-weights` | `False` | Build OBF's weights (its Gram: they depend on the probe, the bright-field pixels, the rotation and the output grid, not on the data) from the start and again after every retune, a step at a time beside the frames, so that choosing OBF in the viewer's channel list needs only a sweep of the frames held. The viewer's 'OBF weights' checkbox. |
 | `--compute-obf` | `False` | Reconstruct OBF from the start, as choosing it in the viewer's channel list does: the live channel `obf` and parallax_obf.npy, on the parallax output grid, for a run without a viewer. It follows the frames the store holds within --obf-share of the branch's time; slower than the frames, it lags and shows each position's newest frame. |
 | `--obf-share` | `0.4` | The share of the parallax branch's time OBF may take, on its stream: after each batch, this fraction of the time since the previous one (0.5-50 ms), saved up into steps of 8 ms, and of the live tick's period once no batch comes. Live, the share shrinks while the branch is busy. OBF keeps up with the frames when its rate times this share exceeds the frame rate. |

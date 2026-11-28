@@ -77,6 +77,7 @@ deposited as usual; `late_frames` counts them.
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 
@@ -144,8 +145,8 @@ class ParallaxGeometry:
     shifts: np.ndarray                  # (M, 2) int — (dy, dx) parallax shift in upsampled px
     detector_shape: tuple               # (H, W)
     scan_shape: tuple                   # (Ny, Nx) original scan grid
-    upsampling_factor: int
-    upsampled_scan_gpts: tuple          # (Ny*U, Nx*U) — output reconstruction shape
+    upsampling_factor: float            # U ≥ 1 (an int when whole); see `scan_offsets`
+    upsampled_scan_gpts: tuple          # (round(Ny·U), round(Nx·U)) — output reconstruction shape
     wavelength: float = 0.0             # Å
     sampling: tuple = (0.0, 0.0)        # detector real-space sampling (Å)
     upsampled_scan_sampling: tuple = (0.0, 0.0)
@@ -155,10 +156,43 @@ class ParallaxGeometry:
     flip_cols: bool = False
     probe_center: tuple | None = None   # (row, col) px on the raw frame; None → frame center
     n_clipped: int = 0                  # BF-disk pixels that fall outside the frame (dropped)
+    scan_sampling: tuple = (0.0, 0.0)   # (sy, sx) scan step, Å (the output grid's is this / U)
 
     @property
     def n_bf(self) -> int:
         return int(self.bf_flat_inds.shape[0])
+
+    def scan_offsets(self) -> tuple[np.ndarray, np.ndarray]:
+        """(rows, cols) output pixel of each scan row and column (`scan_offsets`)."""
+        return (scan_offsets(self.scan_shape[0], self.upsampling_factor),
+                scan_offsets(self.scan_shape[1], self.upsampling_factor))
+
+
+def upsampling_value(u) -> int | float:
+    """The upsampling factor as given (≥ 1): an int when it is whole, else a float."""
+    u = float(u)
+    if not (math.isfinite(u) and u >= 1):
+        raise ValueError(f"upsampling must be a number ≥ 1, not {u}")
+    return int(u) if u.is_integer() else u
+
+
+def upsampled_size(n: int, u) -> int:
+    """Output pixels for n scan positions at upsampling U: round(n·U), halves up."""
+    return int(n) * u if isinstance(u, int) else int(math.floor(n * u + 0.5))
+
+
+def scan_offsets(n: int, u) -> np.ndarray:
+    """(n,) int64 output pixel of scan positions 0…n−1 at upsampling U: round(i·U), halves up.
+
+    A whole U gives i·U. A fractional U rounds each position to its nearest output pixel, as the
+    shadow montage rounds its tile centres (Seifer et al.), and the output grid keeps the pixel
+    size step/U, so a pixel's parallax shift is rounded on its own: on the round(n·U) torus,
+    position n would land on round(n·U) ≡ 0, so the wrap is rounded like every other position.
+    """
+    i = np.arange(int(n), dtype=np.int64)
+    if isinstance(u, int):
+        return i * u
+    return np.floor(i * float(u) + 0.5).astype(np.int64)
 
 
 def preprocess_geometry(
@@ -171,7 +205,7 @@ def preprocess_geometry(
     reciprocal_sampling: tuple[float, float] | None = None,
     aberration_coefs: dict[str, float] | None = None,
     rotation_angle: float | None = None,
-    upsampling_factor: int = 1,
+    upsampling_factor: float = 1,
     probe_center: tuple[float, float] | None = None,
     flip_cols: bool = False,
 ) -> ParallaxGeometry:
@@ -187,7 +221,9 @@ def preprocess_geometry(
             respectively — supply exactly one (angular is the usual microscope readout).
         aberration_coefs: {"C10", "C12", "phi12"} in Å / Å / rad. Empty → in-focus (no shifts).
         rotation_angle: scan/detector relative rotation in radians (None → none).
-        upsampling_factor: integer output-grid upsampling (finer shifts); 1 → scan grid.
+        upsampling_factor: output-grid upsampling U ≥ 1 (finer shifts); 1 → scan grid. A
+            fractional U gives a round(N·U) grid of pixel size step/U, each scan position
+            rounded to its nearest output pixel (`scan_offsets`).
         probe_center: BF-disk center on the detector, (row, col) px — py4DSTEM's
             (Center_X, Center_Y) from `get_probe_size`, measured on the raw frames. None → the
             frame center (for `flip_cols`, the mirror of the canonical center, col W-1-W//2).
@@ -211,8 +247,9 @@ def preprocess_geometry(
     gpts = (int(det_shape[0]), int(det_shape[1]))
     sampling = (1.0 / reciprocal_sampling[0] / gpts[0],
                 1.0 / reciprocal_sampling[1] / gpts[1])
-    upsampled_scan_gpts = (scan_shape[0] * upsampling_factor,
-                           scan_shape[1] * upsampling_factor)
+    upsampling_factor = upsampling_value(upsampling_factor)
+    upsampled_scan_gpts = (upsampled_size(scan_shape[0], upsampling_factor),
+                           upsampled_size(scan_shape[1], upsampling_factor))
     upsampled_scan_sampling = (scan_sampling[0] / upsampling_factor,
                                scan_sampling[1] / upsampling_factor)
 
@@ -247,7 +284,7 @@ def preprocess_geometry(
     return ParallaxGeometry(
         bf_flat_inds=bf_flat_inds, shifts=shifts, detector_shape=gpts,
         scan_shape=(int(scan_shape[0]), int(scan_shape[1])),
-        upsampling_factor=int(upsampling_factor), upsampled_scan_gpts=upsampled_scan_gpts,
+        upsampling_factor=upsampling_factor, upsampled_scan_gpts=upsampled_scan_gpts,
         wavelength=wavelength, sampling=sampling,
         upsampled_scan_sampling=upsampled_scan_sampling, aberration_coefs=dict(aberration_coefs),
         rotation_angle=rotation_angle, semiangle_cutoff=float(semiangle_cutoff),
@@ -255,6 +292,7 @@ def preprocess_geometry(
         probe_center=None if probe_center is None else (float(probe_center[0]),
                                                         float(probe_center[1])),
         n_clipped=n_clipped,
+        scan_sampling=(float(scan_sampling[0]), float(scan_sampling[1])),
     )
 
 
@@ -290,7 +328,7 @@ class ParallaxAccumulator:
                  measure: bool = False, readout: ReadoutConfig | None = None,
                  accumulate: str = "all", wrap_ids: bool = False,
                  subtract_frame_mean: bool = False, track_passes: bool = False,
-                 pass_average: float = 1.0):
+                 pass_average: float = 1.0, render_bin: int = 1):
         if accumulate not in ("all", "latest", "reset", "swap"):
             raise ValueError(f"accumulate must be 'all', 'latest', 'reset' or 'swap', not "
                              f"{accumulate!r}")
@@ -304,8 +342,16 @@ class ParallaxAccumulator:
         self.upsampled_scan_gpts = tuple(geometry.upsampled_scan_gpts)
 
         self._nx = self.scan_shape[1]                       # original scan width (ids → coords)
-        self._u = int(geometry.upsampling_factor)
+        self._u = geometry.upsampling_factor
         self._nyu, self._nxu = self.upsampled_scan_gpts
+        # each scan row's / column's output pixel: i·U, or rounded for a fractional U
+        self._yoff, self._xoff = geometry.scan_offsets()
+        self._ymap = torch.as_tensor(self._yoff, device=self.device)
+        self._xmap = torch.as_tensor(self._xoff, device=self.device)
+        self.render_bin = int(render_bin)
+        if self.render_bin < 1 or self._nyu % self.render_bin or self._nxu % self.render_bin:
+            raise ValueError(f"render_bin {render_bin} must divide the {self._nyu}x{self._nxu} "
+                             f"output grid (scan x upsampling)")
 
         # Device-resident geometry: BF indices + the two shift columns (dy, dx per the reference).
         self._bf_inds = torch.as_tensor(np.asarray(geometry.bf_flat_inds), dtype=torch.long,
@@ -398,6 +444,8 @@ class ParallaxAccumulator:
                 f"frame detector shape {tuple(frames.shape[1:])} != configured "
                 f"{self.detector_shape} — the detector doesn't match the geometry."
             )
+        if frames.shape[0] == 0:                     # an empty batch (host metadata: no sync)
+            return
 
         # Already a device tensor (GPU decode / Holoscan DLPack): no host prep, no H2D here.
         if isinstance(frames, torch.Tensor):
@@ -561,8 +609,12 @@ class ParallaxAccumulator:
     def _scatter(self, i_bf: torch.Tensor, pos: torch.Tensor, out: torch.Tensor) -> None:
         """Add each position's bright-field values (B, M) at its parallax-shifted output pixels,
         wrapped on the output torus."""
-        yt = (pos // self._nx) * self._u                       # (B,)
-        xt = (pos % self._nx) * self._u
+        if isinstance(self._u, int):
+            yt = (pos // self._nx) * self._u                   # (B,)
+            xt = (pos % self._nx) * self._u
+        else:                                                  # rounded positions (`scan_offsets`)
+            yt = self._ymap[pos // self._nx]
+            xt = self._xmap[pos % self._nx]
         oy = (yt.view(-1, 1) + self._sy.view(1, -1)) % self._nyu   # (B, M)
         ox = (xt.view(-1, 1) + self._sx.view(1, -1)) % self._nxu
         flat = (oy * self._nxu + ox).reshape(-1)               # (B*M,)
@@ -571,19 +623,17 @@ class ParallaxAccumulator:
     def _rows_from(self, shifts: np.ndarray) -> np.ndarray:
         """"swap": for each output row, the last scan row whose shifted deposits land on it (the
         torus wrap included; -1: none). The row is complete once the cursor is past that row."""
-        dys = np.unique(np.asarray(shifts)[:, 0])
-        y = np.arange(self._nyu)[:, None]
-        src = (y - dys[None, :]) % self._nyu
-        return np.where(src % self._u == 0, src // self._u, -1).max(axis=1)
+        m = self._sources_from(shifts)
+        last = m.shape[1] - 1 - np.argmax(m[:, ::-1], axis=1)
+        return np.where(m.any(axis=1), last, -1)
 
     def _sources_from(self, shifts: np.ndarray) -> np.ndarray:
         """(output rows, scan rows) bool: which scan rows' shifted deposits land on each output
         row, the torus wrap included."""
         dys = np.unique(np.asarray(shifts)[:, 0])
-        src = (np.arange(self._nyu)[:, None] - dys[None, :]) % self._nyu
-        y, k = np.nonzero(src % self._u == 0)
+        y = (self._yoff[:, None] + dys[None, :]) % self._nyu         # (scan rows, shifts)
         m = np.zeros((self._nyu, self.scan_shape[0]), dtype=bool)
-        m[y, src[y, k] // self._u] = True
+        m[y, np.broadcast_to(np.arange(self.scan_shape[0])[:, None], y.shape)] = True
         return m
 
     def set_geometry(self, geometry: ParallaxGeometry, chunk: int = 4096) -> str:
@@ -775,7 +825,7 @@ class ParallaxAccumulator:
             "phi12_deg": round(float(np.rad2deg(geo.aberration_coefs.get("phi12", 0.0))), 6),
             "upsampling": self._u,
             # output pixel size (y, x) in Å: scale bars and d-spacings in the viewers
-            "sampling_A": [float(v) for v in geo.upsampled_scan_sampling],
+            "sampling_A": [float(v) * self.render_bin for v in geo.upsampled_scan_sampling],
             "frames": self._n_total,
             "coverage": float((self._visits > 0).float().mean()),
             "accumulate": self.accumulate,
@@ -801,17 +851,34 @@ class ParallaxAccumulator:
                 names.append("obf")
                 if rows is not None:
                     meta["complete_rows_obf"] = rows
+        if self.render_bin > 1:
+            b = self.render_bin
+            stack = self.binned(stack)
+            meta["render_bin"] = b
+            for key in ("complete_rows", "complete_rows_obf"):
+                if key in meta:                  # the binned rows made only of complete rows
+                    r0, r1 = meta[key]
+                    meta[key] = [-(-r0 // b), max(-(-r0 // b), r1 // b)]
         return stack, names, meta
+
+    def binned(self, image: np.ndarray) -> np.ndarray:
+        """`image` (…, Ny·U, Nx·U) averaged over render_bin × render_bin blocks."""
+        b = self.render_bin
+        if b == 1:
+            return image
+        *lead, ny, nx = image.shape
+        return image.reshape(*lead, ny // b, b, nx // b, b).mean(axis=(-3, -1))
 
     def images(self) -> dict[str, np.ndarray]:
         """Every saved image as host arrays: the raw sum plus the readout channels (for "reset" /
-        "swap", of the last completed pass once there is one), and OBF's latest image."""
+        "swap", of the last completed pass once there is one), and OBF's latest image, each
+        averaged over render_bin × render_bin blocks."""
         out = {"raw": self.result()}
         out.update({k: v.float().cpu().numpy() for k, v in self.completed_channels().items()})
         image = self.obf.image() if self.obf is not None else None
         if image is not None:
             out["obf"] = image
-        return out
+        return {k: self.binned(v) for k, v in out.items()}
 
     def close(self) -> None:
         """Stop what follows the accumulator (OBF) and free its buffers."""
