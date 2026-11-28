@@ -47,6 +47,63 @@ Live acquisition uses `python -m live4d --config pipeline.yaml`; see [the guide]
 | `--device` | `auto` | Torch device for the simulation (auto: cuda, then mps, then cpu). |
 | `--batch` | `256` | Probe positions per simulation batch (lower it for large probes). |
 
+## `python -m live4d.parallax.tools.calibrate`
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `recording` | `required` | A recorded scan: .dstream (tools/record_dstream.py) or a .npy of frames (..., H, W) in raster order. |
+| `--energy` | `required` | Beam energy (eV). |
+| `--semiangle` | `required` | Probe convergence semiangle (mrad). |
+| `--scan-sampling` | `required` | Scan step (Å). |
+| `--angular-sampling` | `None` | Detector angular sampling of the recorded mode (mrad/px). Default: the semiangle over the fitted disk radius. C10 and C12 scale with it. |
+| `--scan` | `None` | Scan grid. Default: START's header_appendix, else a square raster of the frames. |
+| `--rotation-prior` | `None` | Report the twin solution whose rotation is nearest this. Default: the twin with \|rotation\| <= 90°. |
+| `--flip-cols` | `measure` | The detector's handedness: measured from the shifts, or fixed. |
+| `--group` | `None` | Edge of the square groups of bright-field pixels (default: about 256 groups). |
+| `--mean-every` | `8` | Average every K-th frame for the mean diffraction pattern. |
+| `--lowpass` | `None` | Highest spatial frequency (1/Å) the shifts are measured from. Default: 15%% of the disk radius in 1/Å, at most the scan's Nyquist frequency. |
+| `--max-iterations` | `30` | Shift iterations, at most. |
+| `--bootstrap` | `200` | Resamples for the standard errors. |
+| `--no-loss` | `True` | Skip the variance-loss check (and its verdict test). |
+| `--descan-block` | `None` | Scan positions per block edge for the descan map (default: 1/16 of the scan). |
+| `--refine-lattice` | `False` | Also refine C10 on the lattice beyond the scan's Nyquist frequency (opt-in: on a dynamical or busy specimen it can lock onto a narrow spike; check the plot). |
+| `--refine-band` | `None` | With --refine-lattice: the band (1/Å) searched for lattice spots. |
+| `--refine-span` | `None` | With --refine-lattice: search C10 within ± this of the shift fit. |
+| `--device` | `None` | Torch device (default: cuda when available, else cpu). |
+| `--out` | `None` | Output folder. Default: <recording>_calibration next to the recording. |
+| `--template` | `None` | A pipeline YAML to merge the result into (written as pipeline.yaml). |
+
+## `python -m live4d.parallax.tools.commission`
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `--session` | `required` | Session folder (created if missing). |
+| `--endpoint` | `None` | Record one series from this ZMQ endpoint (DCU: tcp://<dcu-ip>:31001). Nothing else may read the stream meanwhile. |
+| `--source` | `None` | Calibrate this recording (.dstream or .npy) instead of recording. |
+| `--name` | `None` | Name of this calibration. Default: the source's stem, or cal-<time>. |
+| `--max-frames` | `None` | Stop after this many images (default: at the series' end). |
+| `--timeout` | `300.0` | Give up if no message arrives within this many seconds. |
+| `--idle-timeout` | `10.0` | Stop when the stream pauses this long after it started. |
+| `--energy` | `required` | Beam energy (eV). |
+| `--semiangle` | `required` | Probe convergence semiangle (mrad). |
+| `--scan-sampling` | `required` | Scan step (Å). |
+| `--angular-sampling` | `None` | Detector angular sampling of the recorded mode (mrad/px). Default: the semiangle over the fitted disk radius. C10 and C12 scale with it. |
+| `--scan` | `None` | Scan grid. Default: START's header_appendix, else a square raster of the frames. |
+| `--rotation-prior` | `None` | Report the twin solution whose rotation is nearest this. Default: the twin with \|rotation\| <= 90°. |
+| `--flip-cols` | `measure` | The detector's handedness: measured from the shifts, or fixed. |
+| `--group` | `None` | Edge of the square groups of bright-field pixels (default: about 256 groups). |
+| `--mean-every` | `8` | Average every K-th frame for the mean diffraction pattern. |
+| `--lowpass` | `None` | Highest spatial frequency (1/Å) the shifts are measured from. Default: 15%% of the disk radius in 1/Å, at most the scan's Nyquist frequency. |
+| `--max-iterations` | `30` | Shift iterations, at most. |
+| `--bootstrap` | `200` | Resamples for the standard errors. |
+| `--no-loss` | `True` | Skip the variance-loss check (and its verdict test). |
+| `--descan-block` | `None` | Scan positions per block edge for the descan map (default: 1/16 of the scan). |
+| `--refine-lattice` | `False` | Also refine C10 on the lattice beyond the scan's Nyquist frequency (opt-in: on a dynamical or busy specimen it can lock onto a narrow spike; check the plot). |
+| `--refine-band` | `None` | With --refine-lattice: the band (1/Å) searched for lattice spots. |
+| `--refine-span` | `None` | With --refine-lattice: search C10 within ± this of the shift fit. |
+| `--device` | `None` | Torch device (default: cuda when available, else cpu). |
+| `--template` | `None` | A pipeline YAML to merge the result into (written as pipeline.yaml). |
+
 ## `python -m live4d.parallax.tools.calibrate_parallax`
 
 | Parameter | Default | Description |
@@ -108,6 +165,7 @@ Live acquisition uses `python -m live4d --config pipeline.yaml`; see [the guide]
 | `--endpoint` | `required` | ZMQ endpoint to PULL from (DCU: tcp://<dcu-ip>:31001). |
 | `--out` | `required` | The .dstream file to write. |
 | `--max-frames` | `None` | Stop after this many images (default: at the series' end). |
+| `--timeout` | `None` | Give up if no message arrives within this many seconds of starting (default: wait). |
 | `--idle-timeout` | `None` | Stop after this many seconds without a message (default: wait for `end`). |
 
 ## `python -m live4d.parallax.tools.npy_to_dstream`
