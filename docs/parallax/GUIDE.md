@@ -1,5 +1,9 @@
 # Parallax in Live4D
 
+New to Live4D? [Getting started](GETTING_STARTED.md) walks through a first run without a
+microscope, the detector's setup, commissioning (calibration) and the live run. This guide is the
+reference for the settings.
+
 `python -m live4d --config pipeline.yaml` runs one HSDK5 application. BF/ADF always
 processes the decoded batches. Optional parallax, HDF5, and ANS consumers share those
 same read-only tensors, bounded by the slowest consumer. Each branch has its own
@@ -36,11 +40,21 @@ There are no production defaults for these values. `scan.width/height`, `device`
 reconstruction is built per START. Persistent modes reject changes to scan or detector
 geometry; their acquisition calibration must remain appropriate for the detector mode.
 
+`python -m live4d.parallax.tools.calibrate` measures `center`, `flip_cols`, `rotation`,
+`defocus`, `c12`/`phi12` and, if not given, `angular_sampling` from one recorded scan, and
+writes them as these settings ([commissioning](GETTING_STARTED.md#commissioning-calibrate-once-per-configuration)).
+
 Other parallax settings include `center: [row, col]` (default: frame center), `c12`
 (Å), `phi12` (degrees), `upsampling`, `flip_cols`, `detector_layout`,
 `subtract_frame_mean` (false), `phase_flip`, `dc_correct`, `normalize`, `coverage`,
 `lowpass`, `highpass`, `butterworth_order`, `suppress_nyquist: auto|on|off`, and
-`band_limit`. Filters are readout operations. `accumulate` accepts `scan`, `latest`,
+`band_limit`. Filters are readout operations. `upsampling` is any number from 1 to 64: a
+fractional U gives a round(N·U) grid of step/U pixels, with each scan position rounded to its
+nearest output pixel and each pixel's shift rounded on its own, so the coverage, the DC
+correction and the phase flip stay exact. `phase_flip_polarity: phase|bright_field`,
+`phase_flip_keep_amplitude: null|auto|q`, `sync` and `render_bin` are described under
+[shadow-montage conventions](#shadow-montage-conventions), and the `autotune` settings under
+[live aberration fitting](#live-aberration-fitting-autotune). `accumulate` accepts `scan`, `latest`,
 `all`, `reset`, or `swap`; `latest` requires batch size no larger than scan positions.
 `swap` supports `pass_average` in (0,1]. `save_passes` and `save_passes_dtype` save
 completed passes; writes apply backpressure so pending output memory stays bounded.
@@ -175,7 +189,73 @@ differs from parallax, since its canvas does not wrap. It uses parallax's bright
 the soft edge of the aperture beyond the semiangle is left out. Like parallax it models C10 and
 C12 only, with an analytic probe and no partial coherence.
 
+## Live aberration fitting (autotune)
+
+With `accumulate: latest`, the frames the store holds are enough to measure the geometry.
+Autotune does so every `autotune_every` seconds, with the method of the offline calibration
+(`live4d.algorithms.parallax.calibration`):
+1. It sums groups of bright-field pixels into virtual bright-field images.
+2. It measures their relative shifts by cross-correlation.
+3. It fits the 2×2 matrix of the shifts' dependence on the tilt, with the handedness fixed from
+   the YAML.
+4. It decomposes that matrix into C10, C12/φ12 and the rotation, with bootstrap errors.
+
+The shifts come from the raw frames, so a fit is absolute: it does not depend on the geometry the
+reconstruction uses.
+
+| Key | Default | Effect |
+| --- | --- | --- |
+| `autotune` | `off` | `measure`: the snapshots carry the fit (the median of the last three valid fits ± its error, the rms residual, validity and age), shown beside the viewer's sliders. `follow`: a valid fit that moved past its threshold is also applied, through the same queue as the viewer's requests. The viewer's "fit aberrations" and "apply fit" switches change it at run time. |
+| `autotune_params` | `[c10, c12, rotation]` | What `follow` may apply (`c12` is C12 with φ12). |
+| `autotune_every` | `2.0` | Seconds between the starts of two fits. |
+| `autotune_rows` | `0` | `0`: fit the whole field. N: fit the N most recently written rows of one pass. It follows the microscope faster, but sees only that part of the field. |
+| `autotune_share` | `0.25` | The share of the parallax branch's time the fit may take, as `obf_share`. |
+
+**Follow thresholds.** A fit is applied when it moves past one of these, from the geometry in
+use:
+- C10 by max(¼ λ/α², 2σ);
+- the rotation by max(0.1°, 2σ);
+- C12 by max(2 Å, 2σ).
+
+A fit more than four times a threshold from the median restarts the median: the microscope
+changed. A geometry change by hand (a slider) turns `follow` back into `measure`.
+
+**When a fit is not valid.** It is shown with its reasons and never applied. The reasons are:
+- an rms residual above 0.5 scan px;
+- a rotation known to no better than 1°;
+- more than 30% of the groups without a correlation peak;
+- no contrast in the images (daqsim's test images, a blank field);
+- shifts below half a scan pixel at the disk edge (too near focus).
+
+**Groups and region.** Groups grow until each collects about 10⁶ counts over the region, as in
+the offline calibration, and at least 32 groups remain. Regions larger than 256² positions are
+binned.
+
+Like OBF's tracker, autotune has no thread. The sink steps it after the batches, in units of a
+few ms (a chunk of positions, one shift iteration, the fit), with its own share and credit and
+the same load scaling. At most one of autotune and OBF steps per batch, autotune first. The
+service-mode tick steps both between scans. A fit of the whole binned 256² Gd₂O₃ field takes
+about 33 ms of work on an A40. Each application in `follow` re-renders the frames held and
+restarts OBF's coverage.
+
+## Shadow-montage conventions
+
+| Key | Default | Effect |
+| --- | --- | --- |
+| `phase_flip_polarity` | `phase` | `phase`: sign(sin χ), phase contrast positive. `bright_field`: its negative, scatterers dark as in the raw bright field and the shadow montage, for either sign of the defocus. OBF is shown with the same sign. |
+| `phase_flip_keep_amplitude` | `null` | Where the flip's first lobe would invert the raw contrast (underfocus for `phase`, overfocus for `bright_field`), multiply it by −cos(πq²/2q_c²) up to q² = 2q_c². The amplitude-dominated low frequencies then keep their sign. `auto`: q_c = 1/√(4λ\|C10\|), where χ = π/4; or q_c in 1/Å. |
+| `sync` | `null` | The montage's synchronization Ns: `upsampling` = Ns and \|C10\| = `scan_sampling` / (Ns·`angular_sampling`·10⁻³), so a detector pixel's shift is one output pixel. The sign comes from `defocus`, and the values are set once at the first series; the sliders move C10 freely after. |
+| `render_bin` | `1` | Average the live channels and saved images (OBF included) over B×B output pixels, after the filters. The metadata's `sampling_A` and `complete_rows` follow. B must divide the output grid. |
+
+With `sync`, `normalize: true` and `dc_correct: false`, the image is the shadow montage's
+count-averaged tiling (`tests/parallax/test_shadow_montage.py` holds a port of its code as the
+oracle). [Getting started](GETTING_STARTED.md#for-shadow-montage-users) has the mapping.
+
 ## At the microscope
+
+[Getting started](GETTING_STARTED.md#setting-up-the-detector) describes the detector's setup
+(stream, trigger modes, arm → scan → disarm) and the commissioning that measures the values
+below.
 
 On the computer the ARINA's DCU streams to, build the `parallax` target for its GPU, for example
 `CUDA_ARCHITECTURES=90` for an H100 or H200, 89 for Ada, 86 for an A40 and 121 for a DGX Spark:

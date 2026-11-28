@@ -9,7 +9,8 @@ import numpy as np
 from live4d.config import load_config
 from .runtime import ParallaxRuntime
 
-IDLE_BUDGET_S = 0.05     # OBF's device time per step while the viewer stays up after the replay
+IDLE_PERIOD_S = 0.125    # while the viewer stays up after the replay, each idle step gives OBF and
+                         # autotune their shares of this (OBF's default 0.4: 50 ms)
 
 
 def build_parser():
@@ -110,7 +111,7 @@ def main():
             print("[parallax] replay finished; viewer remains available until Ctrl-C", flush=True)
             try:
                 while True:
-                    runtime.idle(IDLE_BUDGET_S)
+                    runtime.idle(IDLE_PERIOD_S)
                     time.sleep(0.01)
             except KeyboardInterrupt:
                 pass

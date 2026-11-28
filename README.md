@@ -43,6 +43,9 @@ writer enabled, not how much headroom the writer costs.
 
 ## Documentation
 
+- [Getting started with live parallax and OBF](docs/parallax/GETTING_STARTED.md): a first run
+  without a microscope, the detector's setup, calibration, autotune, and the live run
+- [Parallax and OBF settings](docs/parallax/GUIDE.md) and [command reference](docs/parallax/CLI.md)
 - [Build, configure, run, and troubleshoot Live4D](docs/holoscan_basic_ingest.md)
 - [START header_appendix keys](docs/header_appendix.md)
 - [Reusable imagemux RDMA package and protocol tests](dectris/README.md)

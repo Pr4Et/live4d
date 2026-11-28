@@ -198,3 +198,144 @@ def test_cli_on_a_recording(tmp_path):
     assert "--flip-cols" in flags
     _geometry(flags)
     assert (tmp_path / "cal.json").exists()
+
+
+# ── tools/calibrate.py: settings, verdict, descan, both image sizes ────────────
+
+def _sim_npy(tmp_path, det, **kw):
+    """A noiseless 48² scan on a det × det detector (disk radius 0.3·det), written as a
+    (Ny, Nx, H, W) .npy."""
+    from live4d.parallax.tools.simulate_4dstem import write
+
+    p = SimParams(**{**dict(scan=(48, 48), detector=(det, det), semiangle=10,
+                            angular_sampling=10 / (0.3 * det), scan_step=2.0,
+                            aberrations={"C10": C10, "C12": C12, "phi12": np.deg2rad(PHI12)},
+                            rotation_deg=ROT, detector_layout="rows,-cols", dose=0,
+                            n_particles=8, seed=11), **kw})
+    meta = write(p, tmp_path / f"s{det}", formats=("npy",), device="cpu")
+    return p, meta, tmp_path / f"s{det}.npy"
+
+
+def _tool_argv(p, meta, path, out, *extra):
+    return [str(path), "--energy", f"{p.energy:g}", "--semiangle", f"{p.semiangle:g}",
+            "--scan-sampling", str(meta["grid"]["scan_step"]), "--bootstrap", "20",
+            "--device", "cpu", "--out", str(out), *extra]
+
+
+@pytest.mark.parametrize("det", [96, 192])
+def test_tool_recovers_the_geometry_at_both_sizes(tmp_path, det):
+    """Both ARINA sizes, the angular sampling derived from the disk: the centre, the derived
+    sampling, the flip, the rotation, C10 and C12 of the simulation, and settings that validate
+    and rebuild the simulator's own reconstruction geometry."""
+    import yaml
+
+    from live4d.parallax.settings import validate
+    from live4d.parallax.tools import calibrate as tool
+
+    p, meta, path = _sim_npy(tmp_path, det)
+    cal = tool.main(_tool_argv(p, meta, path, tmp_path / "cal", "--rotation-prior", str(ROT)))
+    assert cal.verdict["valid"], cal.verdict
+    assert cal.angular_sampling_derived
+    assert cal.angular_sampling == pytest.approx(p.angular_sampling, rel=0.02)
+    flags = reconstruct_flags(p, _sim_grid(p))
+    centre = [float(v) for v in flags[flags.index("--center") + 1:][:2]]
+    assert cal.disk.center == pytest.approx(centre, abs=0.15)
+    g = cal.geometry
+    assert g["flip_cols"] and abs(_wrap_deg(g["rotation_deg"] - ROT)) < 0.3
+    # C10 and C12 scale with the derived angular sampling
+    scale = cal.angular_sampling / p.angular_sampling
+    assert g["c10"] / scale == pytest.approx(C10, rel=0.01)
+    assert g["c12"] / scale == pytest.approx(C12, abs=4)
+    assert cal.descan["fraction_of_radius"] < 0.02   # the specimen's own CoM contrast
+    blocks = yaml.safe_load((tmp_path / "cal" / "calibration.yaml").read_text())
+    assert blocks["scan"] == {"height": 48, "width": 48}
+    par = validate(blocks["parallax"])
+    assert par["enabled"] and par["flip_cols"] and par["defocus"] == pytest.approx(g["c10"], abs=0.1)
+    assert par["c12"] == pytest.approx(g["c12"], abs=0.1)
+    assert (tmp_path / "cal" / "calibration.json").exists()
+
+
+def _sim_grid(p):
+    from live4d.parallax.tools.simulate_4dstem import sim_grid
+    return sim_grid(p)
+
+
+def test_no_specimen_contrast_is_not_valid(tmp_path):
+    """Shot noise only (no particles): the shifts are noise, the verdict says so, the YAML is
+    written disabled and no pipeline.yaml is merged."""
+    import yaml
+
+    from live4d.parallax.tools import calibrate as tool
+
+    p, meta, path = _sim_npy(tmp_path, 96, n_particles=0, dose=200)
+    cal = tool.main(_tool_argv(p, meta, path, tmp_path / "cal", "--template",
+                               str(Path(__file__).parents[2] / "config" / "basic_ingest.yaml")))
+    v = cal.verdict
+    assert not v["valid"] and v["reasons"] and v["advice"]
+    blocks = yaml.safe_load((tmp_path / "cal" / "calibration.yaml").read_text())
+    assert blocks["parallax"]["enabled"] is False
+    assert not (tmp_path / "cal" / "pipeline.yaml").exists()
+
+
+def test_descan_is_measured(sim):
+    """Frames moved by 0, 1 and 2 detector px across the scan's columns (a descan): the fit
+    finds the drift and the verdict warns; the geometry is still measured."""
+    from live4d.algorithms.parallax.calibration import descan
+
+    p, g, frames = sim
+    ny, nx = p.scan
+    moved = frames.reshape(ny, nx, *frames.shape[1:]).copy()
+    for k, cols in enumerate(np.array_split(np.arange(nx), 3)):
+        moved[:, cols] = np.roll(moved[:, cols], k, axis=-1)
+    cal = _calibrate(p, g, moved.reshape(frames.shape), rotation_prior=ROT, descan_block=4)
+    d = cal.descan
+    assert d["valid"] and 0.8 < d["drift_px"] < 1.5
+    # rows: 1, y, x (each −1…1); columns: centroid row, col. The least-squares slope of the
+    # 0/1/2 staircase over x is cov(x, f)/var(x) = (4/9)/(1/3) = 4/3.
+    lin = np.asarray(d["linear"]["coef"])
+    assert lin[2, 1] == pytest.approx(4 / 3, abs=0.2) and abs(lin[1, 1]) < 0.15
+    assert any("drifts" in w for w in cal.verdict["warnings"])
+    # a constant field has no drift
+    flat = np.full((ny, nx, 2), 30.0)
+    assert descan(flat, 20.0, 0.5)["drift_px"] < 1e-9
+
+
+def test_fixed_handedness_with_dominant_astigmatism():
+    """det S = C10² − C12² < 0 (astigmatism larger than defocus) flips the sign of det M: only
+    the given handedness decomposes it right."""
+    from live4d.algorithms.parallax.calibration import decompose
+
+    M = shift_matrix(-100.0, 30.0, True, 250.0, 20.0)
+    assert np.linalg.det(M) > 0                      # looks unflipped
+    d = decompose(M, 30.0, flip_cols=True)
+    assert d["flip_cols"] and d["c10"] == pytest.approx(-100.0) and d["c12"] == pytest.approx(250.0)
+    assert d["rotation_deg"] == pytest.approx(30.0) and d["phi12_deg"] == pytest.approx(20.0)
+
+
+def test_commission_on_a_source(tmp_path):
+    """tools/commission.py with --source: the session folder holds the calibration, the merged
+    pipeline YAML (which loads) and the log."""
+    pytest.importorskip("cbor2")
+    from live4d.config import load_config
+    from live4d.parallax.tools import commission
+    from live4d.parallax.tools.simulate_4dstem import write
+
+    p = SimParams(scan=(48, 48), detector=(64, 64), semiangle=10, angular_sampling=0.5,
+                  scan_step=2.0, aberrations={"C10": -800.0}, rotation_deg=20,
+                  detector_layout="rows,-cols", dose=20000, n_particles=8, seed=4)
+    meta = write(p, tmp_path / "s", formats=("dstream",), device="cpu")
+    session = tmp_path / "session"
+    cal = commission.main(["--session", str(session), "--source", str(tmp_path / "s.dstream"),
+                           "--energy", "300000", "--semiangle", "10", "--angular-sampling", "0.5",
+                           "--scan-sampling", str(meta["grid"]["scan_step"]),
+                           "--rotation-prior", "20", "--bootstrap", "20", "--device", "cpu",
+                           "--template",
+                           str(Path(__file__).parents[2] / "config" / "basic_ingest.yaml")])
+    assert cal.verdict["valid"]
+    out = session / "s"
+    cfg = load_config(out / "pipeline.yaml")
+    assert cfg.parallax["enabled"] and cfg.parallax["flip_cols"]
+    assert cfg.parallax["defocus"] == pytest.approx(-800, rel=0.05)
+    assert cfg.scan == {"width": 48, "height": 48}
+    assert cfg.zmq["endpoint"] == "tcp://127.0.0.1:5555"          # the template's own
+    assert "verdict: VALID" in (out / "commission.log").read_text()

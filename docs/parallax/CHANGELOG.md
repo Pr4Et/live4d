@@ -8,6 +8,44 @@ named below are there too, in [`sessions/`](https://github.com/kucukogluberk/EM_
 
 ## Unreleased
 
+Commissioning, live aberration fitting and the shadow-montage conventions; a getting-started
+guide ([GETTING_STARTED.md](GETTING_STARTED.md)).
+
+- **Calibration numerics:** `live4d/algorithms/parallax/calibration.py` now holds them,
+  shared by the tools and the live fit. Additions:
+  - a fixed handedness (`fit_geometry(flip_cols=)`): det M tells it only while
+    |C12| < |C10|;
+  - the descan (the disk's drift over the scan, after Lorenzen et al., bioRxiv 2026);
+  - a verdict with its reasons;
+  - groups sized for the dose, as before, but never fewer than 32;
+  - the angular sampling derived from the nominal semiangle when not given.
+- **`tools/calibrate`** writes `calibration.yaml` (the `scan:` and `parallax:` settings) and,
+  with `--template`, a merged `pipeline.yaml`. Only the energy, semiangle and scan step are
+  required. Lattice refinement is opt-in (`--refine-lattice`).
+- **`tools/commission`** records a series (or takes a recording) and calibrates it into a session
+  folder. `tools/record_dstream` gained `--timeout` and prints the START summary, as does
+  `tools/dstream info`.
+- **`tools/calibrate_parallax`** is kept as a compatibility CLI. Its lattice refinement is still
+  on by default.
+- **Autotune (`autotune: off|measure|follow`):** fits C10, C12/φ12 and the rotation to the
+  frames the `latest` store holds. It is a stepped tracker without a thread, like OBF's, with its
+  own share (`autotune_share`); it can run beside OBF. The viewer shows the fit beside the
+  sliders, and its "fit aberrations" and "apply fit" switches change the mode. Follow applies a
+  fit through the tuning queue; moving a slider by hand drops back to measure.
+- **Shadow-montage conventions:** `phase_flip_polarity: bright_field` (OBF follows the sign),
+  `phase_flip_keep_amplitude: auto|q`, `sync: Ns` and `render_bin`.
+- **Fractional upsampling:** `upsampling` takes any number from 1 to 64. Each scan position is
+  rounded to its nearest pixel of the round(N·U) grid, and the readout stays exact. A whole U
+  takes the same code path as before.
+- **Sink:** it steps a list of followers (autotune, then OBF), at most one per batch. The
+  service-mode tick gives each its share.
+- **Fixes:**
+  - an empty batch no longer crashes the accumulator;
+  - a `header_appendix` sent as a string is reported as ignored, as the live ingest ignores it.
+- **Validation:** see [the records](VALIDATION.md#commissioning-autotune-and-shadow-montage-options-2026-11-28).
+
+## Earlier unreleased changes (live OBF)
+
 Live optimum bright field (OBF) beside parallax, with `accumulate: latest`, brought over from
 EM_Realtime_Processing `obf-live` (`027d8ce`) and run inside the HSDK5 graph's rules. It adds the
 channel `obf` and saves `parallax_obf.npy`. See the [guide](GUIDE.md#optimum-bright-field-obf).

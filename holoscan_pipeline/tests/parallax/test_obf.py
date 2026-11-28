@@ -532,3 +532,45 @@ def test_weak_phase_object(scan, placement):
 
     assert corr(obf) > 0.7
     assert corr(obf) > corr(flipped) + 0.05
+
+
+def test_tracker_on_a_fractional_upsampling():
+    """U = 2.4 (a 29 × 24 grid of step/2.4 pixels, the positions rounded): the tracker ends on
+    `reconstruct_once` of the store, and its partial rows map onto that grid."""
+    geo = _geometry(upsampling=2.4)
+    assert geo.upsampled_scan_gpts == (29, 24)
+    acc = ParallaxAccumulator(geo, device="cpu", accumulate="latest", wrap_ids=True)
+    tracker = ObfTracker(acc, live_every=0.02)
+    try:
+        _feed(acc, passes=1)
+        assert tracker._done_rows().shape == (29,)
+        with ACC_LOCK:
+            image = tracker.finalize(timeout_s=60)
+        assert image.shape == (29, 24)
+        assert _rel(image, _expected(acc, geo)) < 1e-4
+    finally:
+        acc.close()
+
+
+def test_the_bright_field_polarity_negates_obf_with_the_phase_flip():
+    """OBF is shown with the phase-flipped channel's sign: negated for `bright_field`."""
+    from live4d.algorithms.parallax.readout import ReadoutConfig
+
+    images = {}
+    for polarity in ("phase", "bright_field"):
+        _SETUPS.clear()
+        geo = _geometry()
+        acc = ParallaxAccumulator(geo, device="cpu", accumulate="latest", wrap_ids=True,
+                                  readout=ReadoutConfig(phase_flip_polarity=polarity))
+        tracker = ObfTracker(acc, live_every=0.02)
+        try:
+            _feed(acc, passes=1)
+            with ACC_LOCK:
+                images[polarity] = (tracker.finalize(timeout_s=60),
+                                    acc.channels()["phase_flipped"].numpy())
+        finally:
+            acc.close()
+    np.testing.assert_allclose(images["bright_field"][0], -images["phase"][0], rtol=1e-9,
+                               atol=1e-12)
+    np.testing.assert_allclose(images["bright_field"][1], -images["phase"][1], rtol=1e-6,
+                               atol=1e-6)

@@ -1,5 +1,134 @@
 # Validation records
 
+## Commissioning, autotune and shadow-montage options, 2026-11-28
+
+The calibration tools (`tools/calibrate`, `tools/commission`), live aberration fitting
+(`autotune`), the shadow-montage options (`sync`, `phase_flip_polarity`,
+`phase_flip_keep_amplitude`, `render_bin`) and fractional upsampling.
+
+**Setup:**
+- **Host:** one A40 on saturn, the same host as on 2026-10-31.
+- **Image:** the 2026-10-31 image under Apptainer, with this branch's changed Python bound over
+  the installed package. The compiled parts are unchanged.
+- **Source:** DECTRIS daqsim `daqsim-and-rdma-26.10.22.48491-g15b27e55d8` on the same host.
+- **Data:** the 2026-11-03 Gd₂O₃ recording r02: 256² positions at 1.976 Å, 30 mrad, 200 kV,
+  2×2 binned, 2.87 kB per frame.
+- **Paths:** everything ran under the home directory. ZMQ only (no verbs device); all same-host.
+
+### Correctness
+
+- **The suite in the image:** 467 passed, 47 skipped and 1 failed. The failure,
+  `test_codec.py::test_sample_capture_matches_hdf5_filter`, is the h5py conflict recorded on
+  2026-10-31, and it passes alone. On macOS, `tests/parallax` passes except the `/proc` test
+  recorded before.
+- **New tests:**
+  - `test_calibrate.py`: both detector sizes; derived angular sampling; descan; an invalid fit;
+    the YAML; commission.
+  - `test_shadow_montage.py`: a numpy deposit oracle for whole and fractional U; a port of the
+    shadow montage's `process_one` for its four orientation cases at 96² and 192²; its CTF
+    correction on its own grid; render_bin; and the runtime at 96²/192²/96² with an empty and
+    partial batches and frames that disagree with START.
+  - `test_autotune.py`: measure and follow on simulations at both sizes; the queued viewer
+    path; invalid, blank and in-focus fits never applied; one follower per batch; the switches.
+- **A pre-existing bug fixed:** an empty batch crashed the accumulator.
+
+### Calibration
+
+| Source | C10 (Å) | Rotation (°) | Centre (px) | Verdict |
+| --- | --- | --- | --- | --- |
+| r02 `.dstream`, `tools/calibrate`, Mac CPU, 11 s | −353.0 ± 0.7 | 4.81 ± 0.08 | (47.44, 47.56) | valid, rms 0.099 px, descan 0.13 px |
+| r02 through daqsim at 40 kHz, `tools/commission` recording, A40 | −353.0 ± 0.7 | 4.81 ± 0.08 | (47.44, 47.56) | valid; 0 dropped |
+| STO 256², 0.988 Å, `tools/calibrate` | — | — | — | not valid: rms 3.8 px, with what to record instead |
+
+The angular sampling, 0.9983 mrad/px, was derived from the nominal 30 mrad. The offline
+calibration of 2026-11 gave −350 Å and 4.81° for r02.
+
+daqsim's START reported `incident_energy` 8000 eV, its own default. The tool warned that it
+disagreed with `--energy`, which is why the energy stays a required input.
+
+### Live autotune through daqsim
+
+Live4D in service mode, with `upsampling: 2`, `accumulate: latest`, and the viewer's server on
+but no browser. The YAML was detuned: C10 −200 Å (the calibration is −353 Å), rotation 4.0°
+(4.81°), no C12. daqsim replayed r02 eight times at 25 µs (40 kHz).
+
+| Run | Frames | Dropped | Branch | Autotune | OBF |
+| --- | ---: | ---: | ---: | --- | --- |
+| follow | 524,288 | 0 | 40.0 kHz | 13 fits, 3 applied; first applied 1.5 s after the source started; final C10 −352.5 ± 1.3 Å, rotation 4.70 ± 0.17° | off |
+| follow + OBF | 524,288 | 0 | 40.0 kHz | the same | weights for −352.5 Å built in 2.5 s, live at 10.6 s, 100% covered, 229 kHz |
+
+A fit of the whole field took 33 ms of work on the A40, spread over about 175 ms of batches. The
+first fit took 143 ms, because it builds the FFT plans.
+
+Host memory rose by about 10 MB/s while the viewer server filled its 512 MB snapshot history.
+GPU memory was flat (4,063 MiB).
+
+**Focus walk.** r02 re-rendered per pass at another microscope C10 with
+`tools/refocus_dstream`: −353, −480, −260, −450, −353 Å, two passes each. 655,360 frames at
+40 kHz, 0 dropped. Follow, fitting the whole field every 0.5 s, applied each step in two
+applications, within 1.1–1.5 s:
+- the first application at an intermediate value, while the field still held the previous
+  pass;
+- the second at the new value, within a quarter of a depth of field (28 Å) of the walk.
+
+Two findings were fixed before these runs:
+- A region of the newest rows could straddle two passes, i.e. two foci. It now never does.
+- Fits of different parts of the field restarted the median. It now restarts only on a change
+  of more than four times the follow threshold.
+
+`refocus_dstream` moves pixels by whole scan pixels, so steps below about 1.4 px at the disk edge
+(here −47 Å) are not emulated faithfully. The paper's draft Fig. 9 and
+[images/autotune_walk.png](images/autotune_walk.png) show this run; their data are in the
+sessions folder's `derived/autotune/walk/`.
+
+### Shadow-montage options on real data
+
+`sync: 700/127` (Ns ≈ 5.512, fractional, |C10| = 359 Å), rotation 0, `normalize`, no DC
+correction, `bright_field`, crossover `auto`: the 1,411² image of r02 against the port of the
+montage, over the 1,347² interior.
+
+| Path | Max difference | Image rms |
+| --- | ---: | ---: |
+| offline, A40 | 2.4×10⁻⁷ | 0.48 |
+| live through daqsim at 40 kHz, 0 dropped | 2.4×10⁻⁷ | 0.48 |
+
+### Stress at 120,000 fps
+
+**Configuration:**
+- 96×96 frames at 2×2 binning; BF/ADF; parallax `latest` at ×2; autotune following from the
+  detuned YAML; batch 512, queue depth 4; one ZMQ connection; no viewer.
+- Each measured series follows a one-pass warm-up, which is excluded.
+- The paced sender (`tests/benchmarks/paced_send.py`) sent r02 looped 55 times
+  (`tools/repeat_dstream`) as one series: 3,604,480 frames.
+
+| Source | Frames processed | Missing / dropped | Delivered | Autotune | Host RSS | GPU memory |
+| --- | ---: | ---: | ---: | --- | --- | --- |
+| daqsim zeros at 8.334 µs | 3,276,282 | 323,718 dropped by daqsim | 107.2 kfps | 30 fits, all not valid ("no contrast"), none applied | flat, 1,607 MiB | flat, 4,063 MiB |
+| the same, autotune off | 3,192,008 | 407,992 dropped by daqsim | 104.3 kfps | — | | |
+| paced sender at 120 kHz | 3,604,480 | 0 missing, 0 gap events | 120,014 fps (sender 119,999.7 Hz) | 45 fits, 2 applied; C10 −352.8 ± 1.1 Å, rotation 4.86 ± 0.13° | 1,746.7 → 1,747.3 MiB over 30 s | 3,965–3,967 MiB |
+| paced sender + OBF (weights precomputed) | 3,604,480 | 0 missing, 0 gap events | 120,017 fps | 44 fits, 2 applied | 1,873 MiB after OBF's start | 4,613–4,615 MiB |
+
+Every series completed and the receiver exited cleanly. With OBF, its share scaled to between 0.5
+and 0.78 under the load, and it went live at 100% coverage.
+
+The daqsim runs are limited by its single connection, as on 2026-10-31 (109 kfps then). Turning
+autotune off did not raise the rate. The paced sender, which blocks rather than drops, ran at the
+requested rate throughout, so the receiver kept up.
+
+**Not measured:** unbinned (192²) throughput, RDMA, a real DCU, and a browser attached to the
+viewer.
+
+### Reproducing
+
+The helpers are in `~/live4d-validation` on the hosts, with each run's logs and results:
+- `in_image.sh`: the image with the working tree bound over it, and `/tmp` under the home
+  directory;
+- `daqsim.sh`, `make_series.sh`: daqsim's filewriter writes a series, and
+  `tests/benchmarks/dstream_into_daqsim.py` fills it with a recording;
+- `run_live.sh` with `driver.py` and `live_app.py`, `run_paced.sh`: the runs;
+- `poll.py`: the viewer's server polled like a page;
+- `shadow_check.py`: the montage comparison.
+
 ## Live OBF, 2026-10-31
 
 Live optimum bright field (OBF) beside parallax, the pacing that keeps it from stalling the
