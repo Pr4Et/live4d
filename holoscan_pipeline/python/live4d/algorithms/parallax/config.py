@@ -45,7 +45,7 @@ class ParallaxConfig:
     # reference's sign convention). Override C10 live with --defocus.
     aberration_coefs: dict = field(default_factory=lambda: {"C10": -1.5e4})
     rotation_angle: float | None = None                 # scan/detector rotation, rad
-    upsampling_factor: int = 1                          # output-grid upsampling (finer shifts)
+    upsampling_factor: float = 1                        # output-grid upsampling (finer shifts)
     # BF-disk center on the detector, (row, col) px — py4DSTEM get_probe_size's
     # (Center_X, Center_Y). None → frame center. Real beams sit off-center; override with --center.
     probe_center: tuple[float, float] | None = None
@@ -114,9 +114,15 @@ def add_tuning_args(p) -> None:
                    help="Target astigmatism magnitude C12 (Å). Config default: 0.")
     p.add_argument("--phi12", type=float, default=None, metavar="DEG",
                    help="Target astigmatism angle phi12 (degrees). Config default: 0.")
-    p.add_argument("--upsampling", type=int, default=None, metavar="U",
-                   help="Output-grid upsampling (finer grid → finer shifts). "
-                        f"Config default: {c.upsampling_factor}.")
+    p.add_argument("--upsampling", type=float, default=None, metavar="U",
+                   help="Output-grid upsampling U >= 1 (finer grid → finer shifts); may be "
+                        "fractional: a round(N·U) grid of step/U pixels, each scan position "
+                        f"rounded to its nearest pixel. Config default: {c.upsampling_factor}.")
+    p.add_argument("--sync", type=float, default=None, metavar="NS",
+                   help="Shadow-montage synchronization Ns (Seifer et al.): sets --upsampling to "
+                        "Ns and |C10| to scan-sampling / (Ns · angular-sampling), so each "
+                        "detector pixel's shift is one output pixel; the sign of --defocus is "
+                        "kept. Ns may be fractional.")
     p.add_argument("--energy", type=float, default=None, metavar="EV",
                    help="Beam energy (eV; 300 kV = 300000). Required.")
     p.add_argument("--semiangle", type=float, default=None, metavar="MRAD",
@@ -172,6 +178,28 @@ def add_readout_args(p) -> None:
                    help="Zero the Nyquist row/column of the output (auto: on when --upsampling > 1).")
     g.add_argument("--band-limit", action="store_true",
                    help="Clamp the low-pass at the parallax band limit 2*alpha/lambda.")
+    g.add_argument("--phase-flip-polarity", choices=("phase", "bright_field"), default="phase",
+                   help="The phase-flipped channel's sign (and OBF's, to match): phase = "
+                        "sign(sin chi), phase contrast positive; bright_field = its negative, "
+                        "scatterers dark as in the raw bright field (the shadow montage's).")
+    g.add_argument("--phase-flip-keep-amplitude", type=_q_or_auto, default=None, metavar="Q|auto",
+                   help="Leave the amplitude-dominated low frequencies unflipped: where the "
+                        "flip's first lobe would invert the raw contrast, multiply it by "
+                        "-cos(pi q^2 / 2 q_c^2) up to q^2 = 2 q_c^2 (the shadow montage's "
+                        "overfocus correction, in physical units). Q = q_c in 1/Å; auto = "
+                        "1/sqrt(4 lambda |C10|), where |sin chi| = |cos chi|.")
+    g.add_argument("--render-bin", type=int, default=1, metavar="B",
+                   help="Average the live channels and saved images (OBF included) over B x B "
+                        "output pixels, after the filters. B must divide the output grid.")
+
+
+def _q_or_auto(value: str):
+    if value == "auto":
+        return value
+    q = float(value)
+    if not (math.isfinite(q) and q > 0):
+        raise ValueError(value)
+    return q
 
 
 def readout_from_args(args) -> ReadoutConfig:
@@ -187,12 +215,40 @@ def readout_from_args(args) -> ReadoutConfig:
         butterworth_order=getattr(args, "butterworth_order", 12),
         suppress_nyquist=None if nyq == "auto" else nyq == "on",
         band_limit=getattr(args, "band_limit", False),
+        phase_flip_polarity=getattr(args, "phase_flip_polarity", "phase"),
+        phase_flip_keep_amplitude=getattr(args, "phase_flip_keep_amplitude", None),
     )
+
+
+def sync_geometry(sync: float, defocus: float, scan_sampling: float,
+                  angular_sampling: float) -> tuple[float, float]:
+    """(upsampling, C10) for a shadow-montage synchronization Ns: U = Ns and
+    |C10| = scan_sampling / (Ns · angular_sampling·10⁻³), so a detector pixel's parallax shift,
+    C10·Δα, is step/Ns, one output pixel; the sign of `defocus`."""
+    if not defocus:
+        raise ValueError("--sync keeps the sign of --defocus: give a nonzero --defocus")
+    c10 = math.copysign(scan_sampling / (sync * angular_sampling * 1e-3), defocus)
+    return float(sync), c10
+
+
+def resolve_sync(args) -> None:
+    """Turn `args.sync` (if any) into `args.upsampling` and `args.defocus`, once: later geometry
+    builds (a retune, the next series) then start from those values, and the slider moves C10
+    freely."""
+    sync = getattr(args, "sync", None)
+    if not sync:
+        return
+    u, c10 = sync_geometry(float(sync), float(args.defocus), float(args.scan_sampling),
+                           float(args.angular_sampling))
+    print(f"[parallax] sync Ns = {sync:g}: upsampling {u:g}, C10 = {c10:.2f} Å (|C10| = "
+          f"{args.scan_sampling:g} Å / ({sync:g} · {args.angular_sampling:g} mrad))", flush=True)
+    args.upsampling, args.defocus, args.sync = u, c10, None
 
 
 # Float-valued tuning flags whose natural values are often negative (e.g. underfocus C10).
 _TUNING_FLOAT_FLAGS = {"--defocus", "--rotation", "--c12", "--phi12", "--energy",
-                       "--semiangle", "--angular-sampling", "--scan-sampling"}
+                       "--semiangle", "--angular-sampling", "--scan-sampling",
+                       "--rotation-prior"}
 
 
 def join_negative_floats(argv: list[str]) -> list[str]:

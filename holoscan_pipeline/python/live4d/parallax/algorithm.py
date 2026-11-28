@@ -21,6 +21,7 @@ from live4d.algorithms.parallax.config import (
     join_negative_floats,
     missing_acquisition_args,
     readout_from_args,
+    resolve_sync,
 )
 from live4d.algorithms.parallax.engine import (
     ParallaxAccumulator,
@@ -51,13 +52,70 @@ class ParallaxAlgorithm(Algorithm):
                  "(mass-thickness, diffraction) over regions larger than about the probe, and the "
                  "frame-to-frame changes in beam intensity. Default: off, the mean is kept.")
         add_readout_args(parser)  # --no-phase-flip/--no-dc-correct/--normalize/filters
+        o = parser.add_argument_group(
+            "optimum bright field (OBF direct ptychography, beside parallax; --accumulate latest)")
+        o.add_argument(
+            "--precompute-obf-weights", action="store_true",
+            help="Build OBF's weights (its Gram: they depend on the probe, the bright-field "
+                 "pixels, the rotation and the output grid, not on the data) from the start and "
+                 "again after every retune, a step at a time beside the frames, so that choosing "
+                 "OBF in the viewer's channel list needs only a sweep of the frames held. The "
+                 "viewer's 'OBF weights' checkbox.")
+        o.add_argument(
+            "--compute-obf", action="store_true",
+            help="Reconstruct OBF from the start, as choosing it in the viewer's channel list "
+                 "does: the live channel `obf` and parallax_obf.npy, on the parallax output "
+                 "grid, for a run without a viewer. It follows the frames the store holds within "
+                 "--obf-share of the branch's time; slower than the frames, it lags and shows "
+                 "each position's newest frame.")
+        o.add_argument(
+            "--obf-share", type=float, default=0.4, metavar="F",
+            help="The share of the parallax branch's time OBF may take, on its stream: after each "
+                 "batch, this fraction of the time since the previous one (0.5-50 ms), saved up "
+                 "into steps of 8 ms, and of the live tick's period once no batch comes. Live, the "
+                 "share shrinks while the branch is busy. OBF keeps up with the frames when its "
+                 "rate times this share exceeds the frame rate.")
+
+        a = parser.add_argument_group(
+            "live aberration fitting (autotune, beside parallax; --accumulate latest)")
+        a.add_argument(
+            "--autotune", choices=("off", "measure", "follow"), default="off",
+            help="Fit C10, C12/phi12 and the rotation to the shifts between the virtual bright-"
+                 "field images of the frames held, every --autotune-every seconds. measure: show "
+                 "the fit (± its error) beside the viewer's sliders; follow: also apply a valid "
+                 "fit that moved past a threshold, as moving the sliders would (moving one by "
+                 "hand drops back to measure). The viewer's 'fit aberrations' and 'apply fit' "
+                 "switches.")
+        a.add_argument(
+            "--autotune-params", nargs="+", choices=("c10", "c12", "rotation"),
+            default=["c10", "c12", "rotation"], metavar="P",
+            help="What follow mode applies: c10, c12 (C12 with phi12) and/or rotation.")
+        a.add_argument(
+            "--autotune-share", type=float, default=0.25, metavar="F",
+            help="The share of the parallax branch's time the fit may take, as --obf-share.")
+        a.add_argument(
+            "--autotune-every", type=float, default=2.0, metavar="S",
+            help="Seconds between the starts of two fits.")
+        a.add_argument(
+            "--autotune-rows", type=int, default=0, metavar="N",
+            help="Fit the N most recently written scan rows (0: the whole field); fewer rows "
+                 "follow the microscope faster.")
 
     def preprocess_argv(self, argv: list[str]) -> list[str]:
         # `--defocus -1.5e4` etc.: scientific-notation negatives read as flags otherwise.
         return join_negative_floats(argv)
 
     def check_args(self, args: argparse.Namespace) -> list[str]:
-        return missing_acquisition_args(args)
+        problems = missing_acquisition_args(args)
+        for flag in ("compute_obf", "precompute_obf_weights"):
+            if getattr(args, flag, False) and getattr(args, "accumulate", "scan") != "latest":
+                problems.append(f"--{flag.replace('_', '-')} needs --accumulate latest (OBF "
+                                f"follows the frames its store holds)")
+        if getattr(args, "autotune", "off") != "off" and \
+                getattr(args, "accumulate", "scan") != "latest":
+            problems.append("--autotune needs --accumulate latest (it fits the frames its store "
+                            "holds)")
+        return problems
 
     @staticmethod
     def _geometry(args: argparse.Namespace):
@@ -72,6 +130,7 @@ class ParallaxAlgorithm(Algorithm):
         )
 
     def build(self, args: argparse.Namespace) -> Accumulator:
+        resolve_sync(args)
         cfg, geo = self._geometry(args)
 
         rot_deg = 0.0 if cfg.rotation_angle is None else float(np.rad2deg(cfg.rotation_angle))
@@ -79,7 +138,8 @@ class ParallaxAlgorithm(Algorithm):
                       else f"({cfg.probe_center[0]:.4g}, {cfg.probe_center[1]:.4g})")
         print(f"[parallax] BF pixels = {geo.n_bf}, "
               f"C10 = {cfg.aberration_coefs.get('C10', 0.0):.4g} Å, rotation = {rot_deg:.4g}°, "
-              f"max |shift| = {int(np.abs(geo.shifts).max())} px, upsampling = {cfg.upsampling_factor}, "
+              f"max |shift| = {int(np.abs(geo.shifts).max())} px, upsampling = {geo.upsampling_factor:g} "
+              f"({geo.upsampled_scan_gpts[0]}x{geo.upsampled_scan_gpts[1]}), "
               f"angular sampling = {cfg.angular_sampling[0]:.4g} mrad/px, disk center = {center_str}"
               f"{', columns flipped' if cfg.flip_cols else ''}, frame mean "
               f"{'subtracted' if getattr(args, 'subtract_frame_mean', False) else 'kept'}",
@@ -101,18 +161,106 @@ class ParallaxAlgorithm(Algorithm):
                                   wrap_ids=mode != "scan",
                                   subtract_frame_mean=getattr(args, "subtract_frame_mean", False),
                                   track_passes=bool(getattr(args, "save_passes", False)),
-                                  pass_average=getattr(args, "pass_average", 1.0))
+                                  pass_average=getattr(args, "pass_average", 1.0),
+                                  render_bin=getattr(args, "render_bin", 1))
         if mode == "latest":
             itemsize = 4 if getattr(args, "dtype", "uint16") == "uint32" else 2
             print(f"[parallax] accumulate=latest: keeping the newest frame per scan position "
                   f"(~{acc.store_bytes(itemsize) / 1e6:,.0f} MB on {acc.device}; the Python "
                   f"ingest stores 32-bit)", flush=True)
+            if getattr(args, "autotune", "off") != "off":
+                self._attach_autotune(acc, args)
+            if getattr(args, "compute_obf", False) or \
+                    getattr(args, "precompute_obf_weights", False):
+                self._attach_obf(acc, args, itemsize=itemsize)
         elif mode in ("reset", "swap"):
             avg = getattr(args, "pass_average", 1.0)
             print(f"[parallax] accumulate={mode}: a fresh image per pass, the last completed pass "
                   f"kept" + (f", blended with weight {avg:g}" if mode == "swap" and avg < 1 else "")
                   + f" (~{2 * acc.out.numel() * 4 / 1e6:,.0f} MB on {acc.device})", flush=True)
         return acc
+
+    @staticmethod
+    def _attach_obf(acc, args, itemsize: int = 2):
+        """Attach OBF's tracker to a `latest` accumulator (`acc.obf`); the sink steps it."""
+        from live4d.parallax.obf import ObfTracker     # torch-heavy, on demand
+        on = bool(getattr(args, "compute_obf", False))
+        tracker = ObfTracker(acc, enabled=on,
+                             precompute=bool(getattr(args, "precompute_obf_weights", False)),
+                             live_every=getattr(args, "live_every", 0.2))
+        print("[parallax] OBF: " + ("reconstructed beside parallax from the frames the store "
+                                    f"holds (with its own copy of them, "
+                                    f"~{acc.store_bytes(itemsize) / 1e6:,.0f} MB more)" if on
+                                    else "its weights are built beside parallax"), flush=True)
+        return tracker
+
+    #: the runtime's way of applying a fit like the viewer's requests (`ParallaxRuntime._apply_fit`)
+    apply_fit = None
+
+    def _attach_autotune(self, acc, args):
+        """Attach the live fit to a `latest` accumulator (`acc.autotune`); the sink steps it."""
+        from live4d.parallax.autotune import AutotuneTracker
+        geo = acc.geometry
+        offset = float(args.rotation) - math.degrees(geo.rotation_angle or 0.0)
+        apply = self.apply_fit or (lambda changes: self.retune(
+            acc, args, {**changes, "applied_by": "autotune"}))
+        tracker = AutotuneTracker(acc, mode=args.autotune, params=tuple(args.autotune_params),
+                                  every_s=args.autotune_every, rows=args.autotune_rows,
+                                  apply=apply, rotation_offset_deg=offset)
+        print(f"[parallax] autotune: {args.autotune}, fitting {tracker.plan.n_groups} groups of "
+              f"{tracker.plan.size}x{tracker.plan.size} bright-field px every "
+              f"{args.autotune_every:g} s" + (f" over the last {args.autotune_rows} rows"
+                                               if args.autotune_rows else ""), flush=True)
+        return tracker
+
+    def _update_autotune(self, acc, args) -> None:
+        """Bring the running accumulator's live fit in line with `args.autotune`."""
+        if acc is None or getattr(acc, "accumulate", None) != "latest":
+            return
+        tracker = getattr(acc, "autotune", None)
+        if tracker is None:
+            if args.autotune != "off":
+                self._attach_autotune(acc, args)
+            return
+        tracker.set_mode(args.autotune)
+
+    def _update_obf(self, acc, args) -> None:
+        """Bring the running accumulator's OBF in line with `args` (the switch and the channel)."""
+        if acc is None or getattr(acc, "accumulate", None) != "latest":
+            return
+        on = bool(getattr(args, "compute_obf", False))
+        weights = bool(getattr(args, "precompute_obf_weights", False))
+        tracker = getattr(acc, "obf", None)
+        if tracker is None:
+            if on or weights:
+                self._attach_obf(acc, args)
+            return
+        tracker.set_precompute(weights)
+        tracker.set_enabled(on)
+
+    def live_switches(self, args: argparse.Namespace, acc: Accumulator | None) -> list[dict]:
+        latest = args.accumulate == "latest"
+        mode = getattr(args, "autotune", "off")
+        return [{"name": "obf_weights", "label": "OBF weights",
+                 "value": bool(getattr(args, "precompute_obf_weights", False)),
+                 "available": latest,
+                 "title": "build OBF's weights (its Gram) beside parallax, and again after a "
+                          "retune, so that choosing OBF in the channel list needs only a sweep "
+                          "of the frames held (parallax.precompute_obf_weights)"},
+                {"name": "autotune", "label": "fit aberrations", "value": mode != "off",
+                 "available": latest,
+                 "title": "fit C10, C12 and the rotation to the frames held every few seconds; "
+                          "the fit (± its error) shows beside the sliders (parallax.autotune: "
+                          "measure)"},
+                {"name": "autotune_follow", "label": "apply fit", "value": mode == "follow",
+                 "available": latest,
+                 "title": "also apply a valid fit that moved past its threshold, as moving the "
+                          "sliders would; moving a slider by hand turns this off "
+                          "(parallax.autotune: follow)"}]
+
+    def live_channels(self, args: argparse.Namespace, acc: Accumulator | None) -> list[dict]:
+        return [{"name": "obf", "label": "OBF", "active": bool(getattr(args, "compute_obf", False)),
+                 "available": args.accumulate == "latest"}]
 
     # ── live tuning: C10, the rotation, and C12 as Cartesian components (like stigmators) ──
 
@@ -138,10 +286,49 @@ class ParallaxAlgorithm(Algorithm):
 
     def retune(self, acc: Accumulator, args: argparse.Namespace, values: dict) -> str:
         """C10 → --defocus, rotation → --rotation, (C12 a, C12 b) = C12 (cos 2φ12, sin 2φ12) →
-        --c12 / --phi12; then re-shift the running accumulator (`set_geometry`)."""
-        unknown = set(values) - {"c10", "rotation", "c12a", "c12b"}
+        --c12 / --phi12; then re-shift the running accumulator (`set_geometry`, after which OBF's
+        next steps rebuild its weights). "obf" starts or stops the OBF reconstruction
+        (the channel), "obf_weights" its weights' precomputation (the switch). "autotune" and
+        "autotune_follow" switch the live fit between off, measure and follow; values marked
+        `applied_by: autotune` are the fit's own, any other geometry change drops follow back
+        to measure."""
+        unknown = set(values) - {"c10", "rotation", "c12a", "c12b", "obf", "obf_weights",
+                                 "autotune", "autotune_follow", "applied_by"}
         if unknown:
             raise ValueError(f"not tunable: {', '.join(sorted(unknown))}")
+        values = dict(values)
+        notes = []
+        by_fit = values.pop("applied_by", None) == "autotune"
+        obf, weights = values.pop("obf", None), values.pop("obf_weights", None)
+        fit, follow = values.pop("autotune", None), values.pop("autotune_follow", None)
+        if (obf or weights) and args.accumulate != "latest":
+            raise ValueError("OBF needs accumulate latest: it follows the frames the store holds")
+        if (fit or follow) and args.accumulate != "latest":
+            raise ValueError("autotune needs accumulate latest: it fits the frames the store holds")
+        if obf is not None:
+            args.compute_obf = bool(obf)
+        if weights is not None:
+            args.precompute_obf_weights = bool(weights)
+        autotune = getattr(args, "autotune", "off")
+        if fit is not None:
+            autotune = ("follow" if autotune == "follow" else "measure") if fit else "off"
+        if follow is not None:
+            autotune = "follow" if follow else ("measure" if autotune != "off" else "off")
+        if values and not by_fit and autotune == "follow" and follow is None:
+            autotune = "measure"                       # a hand-set value: stop following
+            notes.append("set by hand: autotune back to measure")
+        changed = autotune != getattr(args, "autotune", "off")
+        args.autotune = autotune
+        if values:
+            notes.append(("fit applied: " if by_fit else "")
+                         + self._retune_geometry(acc, args, values))
+        if changed:
+            self._update_autotune(acc, args)
+        if obf is not None or weights is not None:
+            self._update_obf(acc, args)
+        return "; ".join(notes)
+
+    def _retune_geometry(self, acc: Accumulator, args: argparse.Namespace, values: dict) -> str:
         if "c10" in values:
             args.defocus = float(values["c10"])
         if "rotation" in values:
@@ -158,16 +345,25 @@ class ParallaxAlgorithm(Algorithm):
         flags = [f"--defocus={float(args.defocus):.1f}", f"--rotation={float(args.rotation):.2f}"]
         if args.c12:
             flags += [f"--c12={float(args.c12):.1f}", f"--phi12={float(args.phi12 or 0.0):.1f}"]
+        if getattr(args, "precompute_obf_weights", False):
+            flags.append("--precompute-obf-weights")
         return flags
 
     # readout channel → saved file (the raw sum keeps its historical name)
     _FILES = {"raw": "parallax_recon.npy", "parallax": "parallax_corrected.npy",
-              "phase_flipped": "parallax_phase_flipped.npy", "coverage": "parallax_coverage.npy"}
+              "phase_flipped": "parallax_phase_flipped.npy", "coverage": "parallax_coverage.npy",
+              "obf": "parallax_obf.npy"}
 
     def save(self, acc: Accumulator, out_dir: Path, tag: str = "") -> None:
         """Save every readout channel; with a `tag` (continuous mode) also a numbered copy of each,
-        so a session keeps all its scans while the plain names always hold the latest one."""
+        so a session keeps all its scans while the plain names always hold the latest one.
+        OBF's latest image is saved as it is (the runtime finishes it first at the end of a
+        finite acquisition, `ObfTracker.finalize`)."""
         out_dir.mkdir(parents=True, exist_ok=True)
+        tracker = getattr(acc, "obf", None)
+        if tracker is not None and tracker.enabled:
+            print(f"[obf] saving its latest image ({tracker.state}, "
+                  f"{100 * tracker.coverage:.0f}% of the frames held covered)", flush=True)
         images = acc.images() if hasattr(acc, "images") else {"raw": acc.result()}
         names = []
         for channel, image in images.items():
