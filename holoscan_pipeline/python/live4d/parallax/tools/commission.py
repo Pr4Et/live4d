@@ -64,6 +64,28 @@ def main(argv: list[str] | None = None):
     from live4d.algorithms.parallax.config import join_negative_floats
 
     args = build_parser().parse_args(join_negative_floats(sys.argv[1:] if argv is None else argv))
+    if args.template is not None:
+        from live4d.config import load_config
+        from live4d.parallax.settings import nearest_rotation_twin
+
+        parallax = load_config(args.template).parallax
+        commercial = parallax["ARINA_commercial"]
+        if commercial is not None:
+            expected_flip = "off" if commercial else "on"
+            if args.flip_cols in ("on", "off") and args.flip_cols != expected_flip:
+                raise ValueError("--flip-cols conflicts with template parallax.ARINA_commercial")
+            args.flip_cols = expected_flip
+        direction = parallax["ARINA_direction"]
+        if direction is not None:
+            target = 0.0 if direction == "left_to_column" else 180.0
+            if args.rotation_prior is None:
+                args.rotation_prior = target
+            else:
+                _, opposite_twin = nearest_rotation_twin(args.rotation_prior, target)
+                if opposite_twin:
+                    raise ValueError("--rotation-prior selects the twin opposite to template "
+                                     "parallax.ARINA_direction")
+
     name = args.name or (args.source.stem if args.source else time.strftime("cal-%Y%m%d-%H%M%S"))
     out = args.session / name
     out.mkdir(parents=True, exist_ok=True)

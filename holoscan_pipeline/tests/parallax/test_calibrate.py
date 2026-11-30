@@ -255,6 +255,77 @@ def test_tool_recovers_the_geometry_at_both_sizes(tmp_path, det):
     assert (tmp_path / "cal" / "calibration.json").exists()
 
 
+@pytest.mark.parametrize(("commercial", "expected_flip"), [(True, False), (False, True)])
+@pytest.mark.parametrize(("direction", "expected_rotation"),
+                         [("left_to_column", 0.0), ("right_to_column", 180.0)])
+def test_arina_settings_map_to_runtime_geometry(commercial, expected_flip, direction,
+                                                expected_rotation):
+    from live4d.parallax.settings import validate
+
+    settings = validate({
+        "enabled": True,
+        "energy": 300000.0,
+        "semiangle": 10.0,
+        "angular_sampling": 0.5,
+        "scan_sampling": 2.0,
+        "defocus": -800.0,
+        "ARINA_commercial": commercial,
+        "ARINA_direction": direction,
+    })
+    assert settings["flip_cols"] is expected_flip
+    assert settings["rotation"] == expected_rotation
+
+    # A commissioned angle already on the selected twin is retained.
+    measured_rotation = expected_rotation + (5.0 if expected_rotation == 0 else -5.0)
+    measured = validate({**settings, "rotation": measured_rotation})
+    assert measured["rotation"] == measured_rotation
+
+
+def test_arina_direction_selects_equivalent_twin_for_manual_yaml(tmp_path):
+    import yaml
+
+    from live4d.config import load_config
+    from live4d.parallax.runtime import ParallaxRuntime
+
+    parallax = {
+        "enabled": True,
+        "energy": 300000.0,
+        "semiangle": 10.0,
+        "angular_sampling": 0.5,
+        "scan_sampling": 2.0,
+        "defocus": -800.0,
+        "rotation": 20.0,
+        "c12": 100.0,
+        "phi12": 15.0,
+        "ARINA_commercial": False,
+        "ARINA_direction": "right_to_column",
+    }
+    path = tmp_path / "pipeline.yaml"
+    path.write_text(yaml.safe_dump({"parallax": parallax}))
+
+    runtime = ParallaxRuntime(load_config(path), device="cpu")
+    _, geometry = runtime.algorithm._geometry(runtime.args)
+    assert geometry.flip_cols is True
+    assert geometry.aberration_coefs["C10"] == pytest.approx(800.0)
+    assert geometry.aberration_coefs["C12"] == pytest.approx(-100.0)
+    assert np.rad2deg(geometry.rotation_angle) == pytest.approx(-160.0)
+    np.testing.assert_allclose(
+        shift_matrix(-800.0, 20.0, True, 100.0, 15.0),
+        shift_matrix(800.0, -160.0, True, -100.0, 15.0),
+        rtol=0,
+        atol=1e-8,
+    )
+
+
+def test_arina_commercial_rejects_conflicting_flip_cols():
+    from live4d.parallax.settings import validate
+
+    with pytest.raises(ValueError, match="conflicts with parallax.ARINA_commercial"):
+        validate({"ARINA_commercial": False, "flip_cols": False})
+    with pytest.raises(ValueError, match="cannot be combined with ARINA orientation aliases"):
+        validate({"ARINA_direction": "right_to_column", "detector_layout": "-rows,-cols"})
+
+
 def _sim_grid(p):
     from live4d.parallax.tools.simulate_4dstem import sim_grid
     return sim_grid(p)
@@ -339,3 +410,41 @@ def test_commission_on_a_source(tmp_path):
     assert cfg.scan == {"width": 48, "height": 48}
     assert cfg.zmq["endpoint"] == "tcp://127.0.0.1:5555"          # the template's own
     assert "verdict: VALID" in (out / "commission.log").read_text()
+
+
+def test_commission_uses_arina_template_orientation(tmp_path):
+    """Template ARINA settings fix handedness and select the rotation twin during calibration."""
+    pytest.importorskip("cbor2")
+    import yaml
+
+    from live4d.config import load_config
+    from live4d.parallax.tools import commission
+    from live4d.parallax.tools.simulate_4dstem import write
+
+    p = SimParams(scan=(48, 48), detector=(64, 64), semiangle=10, angular_sampling=0.5,
+                  scan_step=2.0, aberrations={"C10": -800.0}, rotation_deg=20,
+                  detector_layout="rows,-cols", dose=20000, n_particles=8, seed=4)
+    meta = write(p, tmp_path / "s", formats=("dstream",), device="cpu")
+    template = yaml.safe_load(
+        (Path(__file__).parents[2] / "config" / "basic_ingest.yaml").read_text())
+    template["parallax"].update(ARINA_commercial=False, ARINA_direction="right_to_column")
+    template_path = tmp_path / "template.yaml"
+    template_path.write_text(yaml.safe_dump(template, sort_keys=False))
+
+    session = tmp_path / "session"
+    cal = commission.main([
+        "--session", str(session), "--source", str(tmp_path / "s.dstream"),
+        "--energy", "300000", "--semiangle", "10", "--angular-sampling", "0.5",
+        "--scan-sampling", str(meta["grid"]["scan_step"]), "--bootstrap", "20",
+        "--device", "cpu", "--template", str(template_path),
+    ])
+    assert cal.verdict["valid"]
+    assert cal.geometry["flip_cols"] is True
+    assert abs(_wrap_deg(cal.geometry["rotation_deg"] - 200.0)) < 0.3
+    assert cal.c10 == pytest.approx(800.0, rel=0.05)
+
+    cfg = load_config(session / "s" / "pipeline.yaml")
+    assert cfg.parallax["ARINA_commercial"] is False
+    assert cfg.parallax["ARINA_direction"] == "right_to_column"
+    assert cfg.parallax["flip_cols"] is True
+    assert cfg.parallax["rotation"] == pytest.approx(cal.geometry["rotation_deg"], abs=0.001)

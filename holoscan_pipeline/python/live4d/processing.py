@@ -408,6 +408,74 @@ class ParallaxOp(hs.Operator):
                 self.release(int(batch.batch_id), self.consumer)
 
 
+class FrameAverageOp(hs.Operator):
+    """Accumulate detector averages on this branch's runtime CUDA stream."""
+    inp = hs.Input("input", DecodedBatch)
+    device_id = hs.Param(0)
+
+    def __init__(self, *, runtime, ready=None, release=None, consumer=0,
+                 finite=True, completion=None):
+        super().__init__()
+        self.runtime, self.ready, self.release = runtime, ready, release
+        self.consumer, self.finite, self.completion = consumer, finite, completion
+        self.series = None
+        self.received = 0
+
+    def setup(self, spec):
+        spec.input(self.inp)
+
+    def contract(self):
+        return hs.Contract().trigger(hs.OnEach(self.inp))
+
+    def start(self):
+        self.device = cp.cuda.Device(self.device_id)
+
+    def compute(self, ctx):
+        sample = self.inp.receive()
+        batch = sample.data
+        runtime_stream = ctx.stream()
+        try:
+            with self.device, runtime_stream, cp.cuda.Stream.from_external(runtime_stream) as stream:
+                if batch.pipeline_ready:
+                    view = cp.from_dlpack(batch.frames)
+                    stream.synchronize()
+                    del view
+                    if self.ready is not None:
+                        self.ready.set()
+                    return
+                if batch.start_of_series:
+                    if self.series is not None:
+                        raise ValueError("Frame-average START arrived before END")
+                    self.series = parse_start(bytes(batch.start_metadata))
+                    if self.series.id != batch.series_id:
+                        raise ValueError("Invalid frame-average series boundary")
+                    self.runtime.start_series(self.series.shape)
+                    self.received = 0
+                if self.series is None or self.series.id != batch.series_id:
+                    raise ValueError("Frame-average batch has no matching START")
+                if tuple(batch.frames.shape[1:]) != self.series.shape:
+                    raise ValueError("Frame-average image geometry does not match START")
+                count = len(batch.image_ids)
+                if count > batch.frames.shape[0]:
+                    raise ValueError("Frame-average valid length exceeds tensor capacity")
+                if count:
+                    frames = cp.from_dlpack(batch.frames)[:count]
+                    self.runtime.feed(frames)
+                    self.received += count
+                    del frames
+                if batch.end_of_series:
+                    if int(batch.series_images) != self.received:
+                        raise ValueError("Frame-average END image count does not match delivered images")
+                    stream.synchronize()
+                    self.runtime.finish_series()
+                    self.series = None
+                    if self.finite and (self.completion is None or self.completion.arrive()):
+                        ctx.request_completion()
+        finally:
+            if self.release is not None:
+                self.release(int(batch.batch_id), self.consumer)
+
+
 #: service mode's clock for the parallax branch (OBF and autotune take their shares of a period)
 PARALLAX_TICK = timedelta(milliseconds=50)
 

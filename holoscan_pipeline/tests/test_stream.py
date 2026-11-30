@@ -78,8 +78,8 @@ def image_message(image_id, value, shape=(96, 96), pixels=None):
 
 def run_series(series, *, batch_size=4, scan=(4, 2), service=False, delay=False,
                processing_delay=0, queue_depth=4, defer_readback=False, expect_error=False,
-               appendices=None, placements=None, writer=None, pixels=None, encoder=None, parallax=None, batch_hook=None,
-               after_series=None):
+               appendices=None, placements=None, writer=None, pixels=None, encoder=None, parallax=None,
+               frame_average=None, batch_hook=None, after_series=None):
     observed, results, errors, starts, batch_shapes = [], [], [], [], []
     appendices = appendices or {}
     context = zmq.Context()
@@ -116,7 +116,7 @@ def run_series(series, *, batch_size=4, scan=(4, 2), service=False, delay=False,
                             zmq=dict(endpoint=f"tcp://127.0.0.1:{port}"),
                             writer=dict(writer or {}, enabled=writer is not None),
                             encoder=dict(enabled=encoder is not None),
-                            parallax=parallax or {})
+                            parallax=parallax or {}, frame_average=frame_average or {})
     app = PipelineApp(config, observer=observer, encoder_sink=encoder)
     stopping = threading.Event()
 
@@ -821,6 +821,27 @@ def test_parallax_empty_partial_and_changed_geometry(tmp_path):
                                      parallax=settings, batch_size=2)
     assert plan.ok and [result["images"] for result in results] == [0, 3, 1]
     assert len(list(tmp_path.glob("parallax_recon_scan*.npy"))) == 3
+
+
+def test_frame_average_is_independent_and_resets_for_changed_detector_geometry(tmp_path):
+    settings = dict(enabled=True, window_s=10.0, live_every=0.1, viewer_port=0,
+                    out_dir=str(tmp_path))
+
+    _, results, plan, _ = run_series(
+        [(1, [0, 1, 2], (96, 96)), (2, [0, 1], (192, 192))],
+        scan=(3, 1), batch_size=2, service=True,
+        pixels=lambda sid, image_id, shape: np.full(shape, sid * 10 + image_id + 1,
+                                                     dtype=np.uint16),
+        frame_average=settings)
+
+    assert plan.ok and [result["images"] for result in results] == [3, 2]
+    np.testing.assert_array_equal(np.load(tmp_path / "frame_average_scan001.npy"),
+                                  np.full((96, 96), 12, dtype=np.float32))
+    np.testing.assert_array_equal(np.load(tmp_path / "frame_average_scan002.npy"),
+                                  np.full((192, 192), 21.5, dtype=np.float32))
+    assert json.loads((tmp_path / "bf_disk_scan001.json").read_text())["frame_count"] == 3
+    assert json.loads((tmp_path / "bf_disk_scan002.json").read_text())["frame_count"] == 2
+    assert np.load(tmp_path / "frame_average.npy").shape == (192, 192)
 
 
 

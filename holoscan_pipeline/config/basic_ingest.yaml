@@ -18,3 +18,13 @@ zmq:
 # Optional reconstruction: requires explicit acquisition settings when enabled.
 parallax:
   enabled: false
+
+# Independent rolling average of raw detector images and optional BF-disk estimate.
+frame_average:
+  enabled: false
+  window_s: 0.1
+  live_every: 0.1
+  viewer_port: 8050
+  viewer_host: "127.0.0.1"
+  out_dir: "out"
+  live_endpoint: ""

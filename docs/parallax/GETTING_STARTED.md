@@ -200,6 +200,21 @@ python -m live4d.parallax.tools.calibrate scan.dstream --energy 300000 --semiang
   --scan-sampling 1.5 --out sessions/2026-12-01/cal --template pipeline.yaml
 ```
 
+You can put detector orientation aliases in the template's `parallax:` block. Commissioning
+uses them to choose the fit handedness and rotation twin; the same entries are preserved in
+`pipeline.yaml` and resolved when the live parallax config loads:
+
+```yaml
+parallax:
+  ARINA_commercial: true       # true → flip_cols false; false (prototype) → true
+  ARINA_direction: left_to_column  # left_to_column → 0° twin; right_to_column → 180° twin
+```
+
+The generated `rotation` remains the measured angle on the chosen twin, not necessarily exactly
+0° or 180°. Without commissioning, the direction entry selects the equivalent representation
+of the configured rotation (including the matching C10/C12 sign change), so the aliases also
+affect direct live runs. See the [parallax settings reference](GUIDE.md#arina-orientation-aliases).
+
 **What it measures** (from the frames alone):
 - the bright-field disk's centre and radius, and the flagged and hot pixels;
 - the angular sampling, if you don't give `--angular-sampling`: the nominal semiangle over the
@@ -297,23 +312,25 @@ pixel's shift is exactly one output pixel. Its conventions map onto parallax set
 
 | Shadow montage | Live4D `parallax:` |
 | --- | --- |
-| synchronization Ns (may be fractional) | `sync: Ns`. It sets `upsampling: Ns` and \|C10\| = `scan_sampling` / (Ns · `angular_sampling`·10⁻³), keeping the sign of `defocus`. |
+| synchronization Ns (may be fractional) | `sync: Ns`. It sets `upsampling: Ns` should be around 4-8 and \|C10\| = `scan_sampling` / (Ns · `angular_sampling`·10⁻³), keeping the sign of `defocus`. |
 | count-averaged tiles, no mean removal | `normalize: true`, `dc_correct: false` |
 | tiles at rounded centres | fractional upsampling rounds each position to its pixel, as the montage rounds its tile centres |
 | scatterers dark, both defocus signs | `phase_flip_polarity: bright_field` (OBF is shown with the same sign) |
-| overfocus low-q crossover | `phase_flip_keep_amplitude: auto` (q_c = 1/√(4λ\|C10\|)) or a q_c in 1/Å. The montage's own q_bf is its bf diameter over the canvas size, in 1/nm; here it is 1/10 of that in 1/Å. |
+| overfocus low-q crossover | `phase_flip_keep_amplitude: auto` (q_c = 1/√(4λ\|C10\|)) or a q_c in 1/Å. The montage's own q_bf is its bf diameter over the canvas size |
 | the four orientation cases | the sign of C10 and `flip_cols` (plus any `rotation`) |
-| the bilinear resize of the output | `render_bin: B` averages B×B blocks |
+| the bilinear resize of the output | `render_bin: B` averages B×B blocks to improve contrast and fit the display resolution |
 
 ```yaml
 parallax:
-  sync: 5.5                    # Ns
+  sync: 6                    # Ns
+  render_bin: 3
   defocus: -1                  # only its sign is used with sync
   normalize: true
   dc_correct: false
   phase_flip_polarity: bright_field
   phase_flip_keep_amplitude: auto
-  render_bin: 1
+  ARINA_commercial: true   
+  ARINA_direction: left_to_column #or right_to_column according to installed position
 ```
 
 On the Gd₂O₃ recording at Ns = 700/127 (fractional), Live4D's image equals a port of the

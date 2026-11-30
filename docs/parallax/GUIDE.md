@@ -40,6 +40,22 @@ There are no production defaults for these values. `scan.width/height`, `device`
 reconstruction is built per START. Persistent modes reject changes to scan or detector
 geometry; their acquisition calibration must remain appropriate for the detector mode.
 
+### ARINA orientation aliases
+
+The optional `parallax.ARINA_commercial` boolean maps `true` to
+`flip_cols: false` and `false` (prototype) to `flip_cols: true`. `parallax.ARINA_direction`
+accepts `left_to_column` or `right_to_column`, selecting the equivalent rotation/defocus twin
+nearest 0° or 180° respectively. It does not force a calibrated angle to exactly 0° or 180°:
+the measured angle is retained when it is already on that twin. For a manually written YAML
+whose numeric rotation is on the other twin, loading the config changes rotation by 180° and
+negates C10 and C12, preserving the parallax shifts. If `rotation` is omitted, the direction
+supplies 0° or 180°. Use these aliases instead of `detector_layout`; they cannot be combined.
+
+Commissioning reads these optional entries from its `--template`: `ARINA_commercial` fixes the
+handedness used by the fit, and `ARINA_direction` supplies its rotation prior. Explicit
+`--flip-cols on|off` must agree with the template's commercial flag. An explicit
+`--rotation-prior` may refine the chosen twin, but is rejected if it selects the opposite one.
+
 `python -m live4d.parallax.tools.calibrate` measures `center`, `flip_cols`, `rotation`,
 `defocus`, `c12`/`phi12` and, if not given, `angular_sampling` from one recorded scan, and
 writes them as these settings ([commissioning](GETTING_STARTED.md#commissioning-calibrate-once-per-configuration)).
@@ -244,12 +260,14 @@ restarts OBF's coverage.
 | --- | --- | --- |
 | `phase_flip_polarity` | `phase` | `phase`: sign(sin χ), phase contrast positive. `bright_field`: its negative, scatterers dark as in the raw bright field and the shadow montage, for either sign of the defocus. OBF is shown with the same sign. |
 | `phase_flip_keep_amplitude` | `null` | Where the flip's first lobe would invert the raw contrast (underfocus for `phase`, overfocus for `bright_field`), multiply it by −cos(πq²/2q_c²) up to q² = 2q_c². The amplitude-dominated low frequencies then keep their sign. `auto`: q_c = 1/√(4λ\|C10\|), where χ = π/4; or q_c in 1/Å. |
-| `sync` | `null` | The montage's synchronization Ns: `upsampling` = Ns and \|C10\| = `scan_sampling` / (Ns·`angular_sampling`·10⁻³), so a detector pixel's shift is one output pixel. The sign comes from `defocus`, and the values are set once at the first series; the sliders move C10 freely after. |
-| `render_bin` | `1` | Average the live channels and saved images (OBF included) over B×B output pixels, after the filters. The metadata's `sampling_A` and `complete_rows` follow. B must divide the output grid. |
+| `sync` | `null` | The montage's synchronization Ns: `upsampling` = Ns should be around 4-8 and \|C10\| = `scan_sampling` / (Ns·`angular_sampling`·10⁻³), so a detector pixel's shift is one output pixel. The sign comes from `defocus`, and the values are set once at the first series; the sliders move C10 freely after. |
+| `render_bin` | `1` | Average the live channels and saved images (OBF included) over B×B output pixels, after the filters to improve contrast and fit the display resolution. The metadata's `sampling_A` and `complete_rows` follow. B must divide the output grid. |
 
 With `sync`, `normalize: true` and `dc_correct: false`, the image is the shadow montage's
 count-averaged tiling (`tests/parallax/test_shadow_montage.py` holds a port of its code as the
 oracle). [Getting started](GETTING_STARTED.md#for-shadow-montage-users) has the mapping.
+
+An easy way to fix detector orientation (with Savvyscan and most other scanners) is using `ARINA_commercial: true` (false for the prototype) and `ARINA_direction: "left_to_column" or "right_to_column`.   
 
 ## At the microscope
 
@@ -266,8 +284,13 @@ docker build -f docker/Dockerfile.holoscan --target parallax \
   --build-arg CUDA_ARCHITECTURES=90 -t live4d:parallax .
 ```
 
-The DCU's stream must be enabled, with format `cbor` and compression `bslz4`. Write
-`pipeline.yaml` with the DCU's Stream2 endpoint, the scan and the acquisition's own values. The
+The DCU's stream must be enabled, with format `cbor` and compression `bslz4`. 
+Use after detector initialization:
+```bash
+python -m live4d.parallax.tools.detector_setup apply --ip <DCU IP> --binned --scan 1024 1024 --trigger-mode 'ext'
+```
+
+Write `pipeline.yaml` with the DCU's Stream2 endpoint, the scan and the acquisition's own values. The
 values below are the 2026-10-20 Gd₂O₃ session's calibration, to show the keys, not defaults.
 
 ```yaml

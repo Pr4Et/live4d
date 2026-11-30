@@ -25,6 +25,38 @@ def test_encoder_defaults_to_disabled_keeping_one_series():
     assert PipelineConfig().encoder == dict(enabled=False, keep=1)
 
 
+def test_frame_average_defaults_and_settings():
+    assert PipelineConfig().frame_average == dict(
+        enabled=False, window_s=0.1, live_every=0.1, viewer_port=8050,
+        viewer_host="127.0.0.1", out_dir="out", live_endpoint="")
+    config = PipelineConfig(frame_average=dict(
+        enabled=True, window_s=0.2, live_every=0.05, viewer_port=0, out_dir="/out"))
+    assert config.frame_average["enabled"]
+    assert config.frame_average["window_s"] == 0.2
+    assert config.frame_average["live_every"] == 0.05
+    assert config.frame_average["out_dir"] == "/out"
+
+
+def test_frame_average_yaml_settings_load(tmp_path):
+    path = tmp_path / "pipeline.yaml"
+    path.write_text(
+        "frame_average:\n"
+        "  enabled: true\n"
+        "  window_s: 0.1\n"
+        "  live_every: 0.1\n"
+        "  viewer_port: 8050\n"
+        "  viewer_host: 127.0.0.1\n"
+        "  out_dir: /out\n"
+        "  live_endpoint: ''\n",
+        encoding="utf-8")
+
+    config = load_config(path)
+
+    assert config.frame_average == dict(
+        enabled=True, window_s=0.1, live_every=0.1, viewer_port=8050,
+        viewer_host="127.0.0.1", out_dir="/out", live_endpoint="")
+
+
 def test_detector_radius_accepts_192_pixel_extent():
     PipelineConfig(detector=dict(bf_radius=136, adf_inner=24, adf_outer=136))
     with pytest.raises(ValueError):
@@ -41,7 +73,11 @@ def test_detector_radius_accepts_192_pixel_extent():
     dict(writer=dict(images_per_file=0)), dict(writer=dict(format="EM")),
     dict(writer=dict(images_per_file=True)), dict(writer=dict(staging_batches=1)),
     dict(writer=dict(compression="lz4")), dict(encoder=dict(enabled=1)), dict(encoder=dict(keep=-1)),
-    dict(encoder=dict(keep=True)), dict(encoder=dict(chunk=4096))])
+    dict(encoder=dict(keep=True)), dict(encoder=dict(chunk=4096)),
+    dict(frame_average=dict(enabled=1)), dict(frame_average=dict(window_s=0)),
+    dict(frame_average=dict(live_every=float("nan"))),
+    dict(frame_average=dict(viewer_port=65536)), dict(frame_average=dict(out_dir="")),
+    dict(frame_average=dict(live_endpoint=1))])
 def test_rejects_invalid_settings(values):
     with pytest.raises(ValueError):
         PipelineConfig(**values)
@@ -90,3 +126,9 @@ def test_parallax_obf_settings():
                                           precompute_obf_weights=True, obf_share=0.25,
                                           **PARALLAX_PHYSICS))
     assert config.parallax["compute_obf"] and config.parallax["obf_share"] == 0.25
+
+
+def test_frame_average_and_parallax_viewers_reject_port_conflict():
+    with pytest.raises(ValueError, match="need different ports"):
+        PipelineConfig(frame_average=dict(enabled=True),
+                       parallax=dict(enabled=True, viewer_port=8050, **PARALLAX_PHYSICS))

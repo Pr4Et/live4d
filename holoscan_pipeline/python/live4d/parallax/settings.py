@@ -5,6 +5,7 @@ DEFAULTS = dict(
     enabled=False, energy=None, semiangle=None, angular_sampling=None, scan_sampling=None,
     defocus=None, rotation=None, center=None, c12=None, phi12=None, upsampling=1,
     flip_cols=False, detector_layout=None, subtract_frame_mean=False,
+    ARINA_commercial=None, ARINA_direction=None,
     phase_flip=True, dc_correct=True, normalize=False, coverage=False,
     lowpass=None, highpass=None, butterworth_order=12, suppress_nyquist="auto", band_limit=False,
     accumulate="scan", pass_average=1.0, save_passes=False, save_passes_dtype="float32",
@@ -16,10 +17,34 @@ DEFAULTS = dict(
     autotune_every=2.0, autotune_rows=0)
 
 
+def nearest_rotation_twin(rotation: float, target: float) -> tuple[float, bool]:
+    """Return the equivalent angle nearest `target` and whether the 180° twin was selected."""
+    other = (rotation + 360.0) % 360.0 - 180.0
+
+    def distance(angle):
+        return abs((angle - target + 180.0) % 360.0 - 180.0)
+
+    return (other, True) if distance(other) < distance(rotation) else (rotation, False)
+
+
 def validate(settings):
     if not isinstance(settings, dict) or set(settings) - DEFAULTS.keys():
         raise ValueError("Invalid parallax settings")
     values = DEFAULTS | settings
+    commercial = values["ARINA_commercial"]
+    if commercial is not None and type(commercial) is not bool:
+        raise ValueError("parallax.ARINA_commercial must be true or false")
+    direction = values["ARINA_direction"]
+    if direction not in (None, "left_to_column", "right_to_column"):
+        raise ValueError("parallax.ARINA_direction must be left_to_column or right_to_column")
+    if commercial is not None:
+        mapped_flip = not commercial
+        if ("flip_cols" in settings and type(settings["flip_cols"]) is bool
+                and settings["flip_cols"] != mapped_flip):
+            raise ValueError("parallax.flip_cols conflicts with parallax.ARINA_commercial")
+        values["flip_cols"] = mapped_flip
+    if direction is not None and values["rotation"] is None:
+        values["rotation"] = 0.0 if direction == "left_to_column" else 180.0
     for key in ("enabled", "flip_cols", "subtract_frame_mean", "phase_flip", "dc_correct",
                 "normalize", "coverage", "band_limit", "save_passes", "compute_obf",
                 "precompute_obf_weights"):
@@ -37,6 +62,13 @@ def validate(settings):
     for key in ("energy", "semiangle", "angular_sampling", "scan_sampling", "lowpass", "highpass"):
         if values[key] is not None and values[key] <= 0:
             raise ValueError(f"parallax.{key} must be positive")
+    if direction is not None:
+        target = 0.0 if direction == "left_to_column" else 180.0
+        values["rotation"], use_other_twin = nearest_rotation_twin(values["rotation"], target)
+        if use_other_twin:
+            for key in ("defocus", "c12"):
+                if values[key] is not None:
+                    values[key] = -values[key]
     for key in ("upsampling", "sync"):
         value = values[key]
         if value is None and key == "sync":
@@ -94,6 +126,9 @@ def validate(settings):
                "cols,rows", "cols,-rows", "-cols,rows", "-cols,-rows")
     if values["detector_layout"] is not None and values["detector_layout"] not in layouts:
         raise ValueError("Invalid parallax.detector_layout")
+    if values["detector_layout"] is not None and (commercial is not None or direction is not None):
+        raise ValueError("parallax.detector_layout cannot be combined with ARINA orientation "
+                         "aliases")
     if values["detector_layout"] is not None and values["flip_cols"]:
         raise ValueError("parallax.detector_layout already sets the column flip")
     center = values["center"]
