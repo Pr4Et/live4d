@@ -3,9 +3,9 @@ batch_size: 512
 queue_depth: 4
 device: 0
 execute:
-  mode: finite
+  mode: service
   seconds: 0
-  max_scans: 0
+  max_scans: 1
 scan:
   width: 1000
   height: 1000
@@ -25,7 +25,7 @@ frame_average:
   enabled: false
   window_s: 0.1
   live_every: 0.1
-  viewer_port: 8050
+  viewer_port: 8051
   viewer_host: "127.0.0.1"
   out_dir: "out"
   live_endpoint: ""
