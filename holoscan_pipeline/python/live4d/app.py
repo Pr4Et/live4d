@@ -57,7 +57,8 @@ class PipelineApp:
         consumers = 1 + writing + encoding + parallax + frame_average
         self.decoded_window = _PublicationWindow(config.queue_depth - 1, consumers)
         # Requested completion does not drain queues; the last END consumer requests it.
-        self.completion = _CompletionLatch(consumers) if consumers > 1 and finite else None
+        max_scans = config.execute["max_scans"]
+        self.completion = _CompletionLatch(consumers) if consumers > 1 and (finite or max_scans) else None
         self.graph = hs.Graph("dectris-4dstem", default_clock=hs.RealtimeClock)
         graph = self.graph
         if config.transport == "zmq":
@@ -91,7 +92,7 @@ class PipelineApp:
         class BoundDetector(VirtualDetectorOp):
             def __init__(self):
                 super().__init__(ready=ready, finite=finite, observer=observer, release=release,
-                                 completion=completion)
+                                 completion=completion, max_scans=max_scans)
 
         detector = graph.op(BoundDetector, "detector", device_id=config.device,
                             scan_width=config.scan["width"], scan_height=config.scan["height"],
@@ -107,6 +108,7 @@ class PipelineApp:
                                 images_per_file=config.writer["images_per_file"],
                                 staging_batches=config.writer["staging_batches"],
                                 batch_size=config.batch_size, device=config.device,
+                                max_scans=max_scans,
                                 publication_window=self.decoded_window.handle, window_consumer=1,
                                 completion_latch=self.completion.handle if self.completion else 0)
             graph.add_flow(decoded.output, writer.input, queue_depth=config.queue_depth)
@@ -115,7 +117,7 @@ class PipelineApp:
             class BoundEncoder(AnsEncoderOp):
                 def __init__(self):
                     super().__init__(sink=encoder_sink, release=release, consumer=1 + writing,
-                                     finite=finite, completion=completion)
+                                     finite=finite, completion=completion, max_scans=max_scans)
 
             encoder = graph.op(BoundEncoder, "ans_encoder", device_id=config.device,
                                scan_width=config.scan["width"], scan_height=config.scan["height"])
@@ -133,7 +135,7 @@ class PipelineApp:
                 def __init__(self):
                     super().__init__(runtime=runtime, ready=ready, release=release,
                                      consumer=1 + writing + encoding,
-                                     finite=finite, completion=completion)
+                                     finite=finite, completion=completion, max_scans=max_scans)
 
             reconstruct = graph.op(BoundParallax, "parallax", device_id=config.device)
             graph.add_flow(decoded.output, reconstruct.input, queue_depth=config.queue_depth)
@@ -151,7 +153,7 @@ class PipelineApp:
                 def __init__(self):
                     super().__init__(runtime=runtime, ready=ready, release=release,
                                      consumer=1 + writing + encoding + parallax,
-                                     finite=finite, completion=completion)
+                                     finite=finite, completion=completion, max_scans=max_scans)
 
             average = graph.op(BoundFrameAverage, "frame_average", device_id=config.device)
             graph.add_flow(decoded.output, average.input, queue_depth=config.queue_depth)

@@ -79,7 +79,7 @@ def image_message(image_id, value, shape=(96, 96), pixels=None):
 def run_series(series, *, batch_size=4, scan=(4, 2), service=False, delay=False,
                processing_delay=0, queue_depth=4, defer_readback=False, expect_error=False,
                appendices=None, placements=None, writer=None, pixels=None, encoder=None, parallax=None,
-               frame_average=None, batch_hook=None, after_series=None):
+               frame_average=None, batch_hook=None, after_series=None, max_scans=0):
     observed, results, errors, starts, batch_shapes = [], [], [], [], []
     appendices = appendices or {}
     context = zmq.Context()
@@ -112,7 +112,8 @@ def run_series(series, *, batch_size=4, scan=(4, 2), service=False, delay=False,
 
     config = PipelineConfig(batch_size=batch_size, queue_depth=queue_depth,
                             scan=dict(width=scan[0], height=scan[1]),
-                            execute=dict(mode="service" if service else "finite", seconds=3 if service else 10),
+                            execute=dict(mode="service" if service else "finite",
+                                         seconds=3 if service else 10, max_scans=max_scans),
                             zmq=dict(endpoint=f"tcp://127.0.0.1:{port}"),
                             writer=dict(writer or {}, enabled=writer is not None),
                             encoder=dict(enabled=encoder is not None),
@@ -152,12 +153,13 @@ def run_series(series, *, batch_size=4, scan=(4, 2), service=False, delay=False,
             assert errors, errors
             return observed, results, app.plan, batch_shapes
         assert not errors, errors
+        expected_series = series[:max_scans] if max_scans else series
         assert starts == [cbor2.dumps(cbor2.CBORTag(
             55799, start_message(entry[0], len(entry[1]),
                                  entry[2] if len(entry) > 2 else (96, 96),
                                  entry[4] if len(entry) > 4 else "uint16",
                                  appendices.get(entry[0]))))
-                          for entry in series]
+                          for entry in expected_series]
         if defer_readback:
             observed[:] = [(batch_id, sid, ids, cp.asnumpy(pixels))
                            for batch_id, sid, ids, pixels in observed]
@@ -245,6 +247,24 @@ def test_consecutive_empty_partial_series_and_scan_gaps(capfd):
         timestamps = [datetime.fromisoformat(row["timestamp_utc"]) for _, row in entries]
         assert all(stamp.utcoffset() == timezone.utc.utcoffset(stamp) for stamp in timestamps)
         assert timestamps == sorted(timestamps)
+
+
+def test_service_stops_after_configured_number_of_scans():
+    _, results, _, _ = run_series(
+        [(1, [0, 1]), (2, []), (3, [0])], service=True, max_scans=2)
+    assert [result["series_id"] for result in results] == [1, 2]
+
+
+def test_service_parallax_saves_only_counted_scans(tmp_path):
+    pytest.importorskip("torch")
+    settings = dict(_PARALLAX, accumulate="scan", out_dir=str(tmp_path), live_every=100)
+    series = [(sid, list(range(8)), (96, 96)) for sid in (1, 2, 3)]
+    _, results, _, _ = run_series(series, scan=(4, 2), service=True, max_scans=2,
+                                  parallax=settings, pixels=series_pixels)
+    assert [result["series_id"] for result in results] == [1, 2]
+    assert (tmp_path / "parallax_recon_scan001.npy").is_file()
+    assert (tmp_path / "parallax_recon_scan002.npy").is_file()
+    assert not (tmp_path / "parallax_recon_scan003.npy").exists()
 
 
 def test_deferred_readback_preserves_many_batches_and_totals():

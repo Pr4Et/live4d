@@ -5,6 +5,7 @@ device: 0
 execute:
   mode: finite
   seconds: 0
+  max_scans: 0
 scan:
   width: 1000
   height: 1000

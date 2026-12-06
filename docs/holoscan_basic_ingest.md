@@ -121,14 +121,18 @@ shipped ZMQ YAML.
 
 `transport` selects `zmq` or `rdma`. The common settings are `batch_size`, `queue_depth`,
 `device`, `scan.width/height`, `detector.bf_radius/adf_inner/adf_outer`,
-`execute.mode/seconds`, `writer`, and the optional `frame_average` section. Unknown sections and
+`execute.mode/seconds/max_scans`, `writer`, and the optional `frame_average` section. Unknown sections and
 keys are rejected. `batch_size` is between 1 and 1000; `queue_depth` is between 2 and 16 per graph edge.
 
 The receiver publishes exactly `batch_size` images during an acquisition and flushes the
 remainder before END. A batch never contains images from different series. Empty series
 still publish ordered START and END messages. `execute.mode: finite` completes after the
 first processed END; `service` continues across series. `seconds: 0` disables the time
-limit. A positive limit begins at readiness. SIGINT/SIGTERM request cooperative shutdown;
+limit. In service mode, `max_scans: 0` disables the scan-count limit; a positive value stops
+after that many complete series have reached END on every enabled processing branch. Empty
+series count, and `max_scans` requires `mode: service`. For example, `max_scans: 20` exits
+after twenty completed series. A configured time limit may stop the run sooner, including
+mid-series. A positive time limit begins at readiness. SIGINT/SIGTERM request cooperative shutdown;
 shutdown does not fabricate an acquisition END or publish an incomplete acquisition.
 RDMA sender disconnection retains the backend's one-second drain grace before stopping;
 an abrupt disconnect does not guarantee completion of an acquisition still in flight.

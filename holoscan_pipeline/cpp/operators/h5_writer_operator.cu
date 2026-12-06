@@ -155,6 +155,7 @@ void H5WriterOp::start() {
   completion_ = ::dectris::access_latch(params().completion_latch);
   active_series_ = false;
   ends_pushed_ = ends_done_ = 0;
+  completed_scans_ = 0;
   error_.clear();
   CUDA_CHECK(cudaSetDevice(static_cast<int>(params().device)));
   ::dectris::nxmx::register_filters();
@@ -323,6 +324,10 @@ expected<void, Error> H5WriterOp::compute(ExecutionContext& context) {
       if (window_) window_->release(batch.batch_id, params().window_consumer);
       return {};
     }
+    if (params().max_scans && completed_scans_ >= params().max_scans) {
+      if (window_) window_->release(batch.batch_id, params().window_consumer);
+      return {};
+    }
     if (batch.start_of_series) {
       dectris_start_metadata_t start{};
       if (fast_extract_start_metadata(batch.start_metadata.data(), batch.start_metadata.size(),
@@ -404,9 +409,13 @@ expected<void, Error> H5WriterOp::compute(ExecutionContext& context) {
       }
       if (!error_.empty())
         return make_unexpected(Error{ErrorCode::kFailure, "HDF5 writer failed: " + error_});
+      ++completed_scans_;
     }
     if (window_) window_->release(batch.batch_id, params().window_consumer);
-    if (batch.end_of_series && completion_ && completion_->arrive()) context.request_completion();
+    if (batch.end_of_series && completion_ &&
+        (!params().max_scans || completed_scans_ >= params().max_scans) &&
+        completion_->arrive())
+      context.request_completion();
     return {};
   } catch (const std::exception& e) {
     return make_unexpected(Error{ErrorCode::kFailure, e.what()});

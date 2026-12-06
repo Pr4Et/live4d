@@ -8,6 +8,7 @@ def test_defaults_and_transport_batch_settings():
     config = PipelineConfig(batch_size=17, rdma=dict(max_batch=3))
     assert config.batch_size == 17 and config.rdma["max_batch"] == 3
     assert config.execute["mode"] == "finite"
+    assert config.execute["max_scans"] == 0
 
 
 def test_writer_defaults_to_disabled_one_million_images_per_file():
@@ -66,7 +67,10 @@ def test_detector_radius_accepts_192_pixel_extent():
 @pytest.mark.parametrize("values", [dict(batch_size=0), dict(batch_size=1001), dict(batch_size=True),
     dict(queue_depth=17), dict(transport="udp"), dict(transport="rdma"),
     dict(rdma=dict(max_batch=0)), dict(rdma=dict(ring_memory="host")),
-    dict(scan=dict(width=0)), dict(execute=dict(mode="unknown")), dict(zmq=dict(extra=1)),
+    dict(scan=dict(width=0)), dict(execute=dict(mode="unknown")),
+    dict(execute=dict(max_scans=-1)), dict(execute=dict(max_scans=True)),
+    dict(execute=dict(max_scans=1.5)), dict(execute=dict(max_scans=2)),
+    dict(zmq=dict(extra=1)),
     dict(writer=dict(enabled=1)), dict(writer=dict(output_dir="")),
     dict(writer=dict(name_pattern="/abs/series_$id")), dict(writer=dict(name_pattern="../up_$id")),
     dict(writer=dict(name_pattern="runs/../../up")), dict(writer=dict(name_pattern="runs/")),
@@ -90,6 +94,11 @@ def test_shipped_configs():
     buffle = load_config(root / "buffle_rdma.yaml")
     assert buffle.transport == "rdma" and buffle.execute["mode"] == "service"
     assert buffle.scan == dict(width=1000, height=1000)
+
+
+def test_service_max_scans_setting():
+    config = PipelineConfig(execute=dict(mode="service", max_scans=3))
+    assert config.execute == dict(mode="service", seconds=0.0, max_scans=3)
 
 
 PARALLAX_PHYSICS = dict(energy=200000, semiangle=30, angular_sampling=1.066,

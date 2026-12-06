@@ -30,13 +30,14 @@ struct H5WriterParams {
   int64_t batch_size{512};
   int64_t staging_batches{4};
   int64_t device{};
+  uint64_t max_scans{};
   uint64_t publication_window{};
   uint64_t window_consumer{1};
   uint64_t completion_latch{};
 };
 
 HOLOSCAN_PARAM_SCHEMA(
-    H5WriterParams, holoscan::param_schema("holoscan.dectris.H5WriterParams", 1),
+    H5WriterParams, holoscan::param_schema("holoscan.dectris.H5WriterParams", 2),
     holoscan::field<&H5WriterParams::output_dir>("output_dir"),
     holoscan::field<&H5WriterParams::name_pattern>("name_pattern"),
     holoscan::field<&H5WriterParams::format>("format"),
@@ -44,6 +45,7 @@ HOLOSCAN_PARAM_SCHEMA(
     holoscan::field<&H5WriterParams::batch_size>("batch_size").range(int64_t{1}, int64_t{1000}),
     holoscan::field<&H5WriterParams::staging_batches>("staging_batches").range(int64_t{2}, int64_t{64}),
     holoscan::field<&H5WriterParams::device>("device").range(int64_t{0}, INT64_MAX),
+    holoscan::field<&H5WriterParams::max_scans>("max_scans"),
     holoscan::field<&H5WriterParams::publication_window>("publication_window"),
     holoscan::field<&H5WriterParams::window_consumer>("window_consumer"),
     holoscan::field<&H5WriterParams::completion_latch>("completion_latch"));
@@ -130,6 +132,7 @@ class H5WriterOp final : public Operator<H5WriterParams> {
   std::deque<size_t> free_slots_;
   uint64_t ends_pushed_{};  // callback thread only
   uint64_t ends_done_{};
+  uint64_t completed_scans_{};  // callback thread only
   std::string error_;
   std::thread writer_;
 };

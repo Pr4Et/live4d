@@ -14,7 +14,7 @@ class PipelineConfig:
     device: int = 0
     scan: dict = field(default_factory=lambda: dict(width=1000, height=1000))
     detector: dict = field(default_factory=lambda: dict(bf_radius=16.0, adf_inner=24.0, adf_outer=48.0))
-    execute: dict = field(default_factory=lambda: dict(mode="finite", seconds=0.0))
+    execute: dict = field(default_factory=lambda: dict(mode="finite", seconds=0.0, max_scans=0))
     zmq: dict = field(default_factory=lambda: dict(endpoint="tcp://127.0.0.1:5555"))
     rdma: dict = field(default_factory=lambda: dict(remote_address="", local_address="", device="",
                                                  ring_memory="gpu", ring_mib=64, max_batch=512,
@@ -32,7 +32,7 @@ class PipelineConfig:
         object.__setattr__(self, "parallax", validate_parallax(self.parallax))
         defaults = dict(scan=dict(width=1000, height=1000),
                         detector=dict(bf_radius=16.0, adf_inner=24.0, adf_outer=48.0),
-                        execute=dict(mode="finite", seconds=0.0),
+                        execute=dict(mode="finite", seconds=0.0, max_scans=0),
                         zmq=dict(endpoint="tcp://127.0.0.1:5555"),
                         rdma=dict(remote_address="", local_address="", device="", ring_memory="gpu",
                                   ring_mib=64, max_batch=512, timeout=10.0),
@@ -58,6 +58,11 @@ class PipelineConfig:
                 raise ValueError("scan dimensions must be positive int32 values")
         if self.execute["mode"] not in ("finite", "service") or self.execute["seconds"] < 0:
             raise ValueError("execute requires finite/service mode and nonnegative seconds")
+        max_scans = self.execute["max_scans"]
+        if type(max_scans) is not int or max_scans < 0:
+            raise ValueError("execute.max_scans must be a nonnegative integer")
+        if max_scans and self.execute["mode"] != "service":
+            raise ValueError("execute.max_scans requires service mode")
         if not 0 <= self.detector["bf_radius"] <= 136 or not 0 <= self.detector["adf_inner"] <= self.detector["adf_outer"] <= 136:
             raise ValueError("Invalid BF/ADF radii")
         if not self.zmq["endpoint"]:

@@ -86,11 +86,14 @@ class VirtualDetectorOp(hs.Operator):
     adf_inner = hs.Param(24.0)
     adf_outer = hs.Param(48.0)
 
-    def __init__(self, *, ready=None, finite=True, observer=None, release=None, completion=None):
+    def __init__(self, *, ready=None, finite=True, observer=None, release=None, completion=None,
+                 max_scans=0):
         super().__init__()
         self.ready = ready
         self.finite = finite
         self.completion = completion
+        self.max_scans = max_scans
+        self.completed_scans = 0
         self.observer = observer
         self.release = release
         self.last = None
@@ -147,6 +150,10 @@ class VirtualDetectorOp(hs.Operator):
                 del view
                 if self.ready is not None:
                     self.ready.set()
+                if self.release is not None:
+                    self.release(int(batch.batch_id))
+                return
+            if self.max_scans and self.completed_scans >= self.max_scans:
                 if self.release is not None:
                     self.release(int(batch.batch_id))
                 return
@@ -233,9 +240,11 @@ class VirtualDetectorOp(hs.Operator):
                 _log_series("series-result", result)
                 if self.observer is not None:
                     self.observer(batch, positioned)
+                self.completed_scans += 1
                 self.series = self.image = None
                 self.announced_images = None
-                if self.finite and (self.completion is None or self.completion.arrive()):
+                if ((self.finite or self.completed_scans >= self.max_scans > 0)
+                        and (self.completion is None or self.completion.arrive())):
                     ctx.request_completion()
             if self.release is not None:
                 self.release(int(batch.batch_id))
@@ -252,10 +261,11 @@ class AnsEncoderOp(hs.Operator):
     scan_width = hs.Param(1000)
     scan_height = hs.Param(1000)
 
-    def __init__(self, *, sink, release, consumer, finite=True, completion=None):
+    def __init__(self, *, sink, release, consumer, finite=True, completion=None, max_scans=0):
         super().__init__()
         self.sink, self.release, self.consumer = sink, release, consumer
         self.finite, self.completion = finite, completion
+        self.max_scans = max_scans
 
     def setup(self, spec):
         spec.input(self.inp)
@@ -269,6 +279,7 @@ class AnsEncoderOp(hs.Operator):
         self.device = cp.cuda.Device(self.device_id)
         self.encoder = SeriesEncoder(self.sink, (self.scan_height, self.scan_width))
         self.series = None
+        self.completed_scans = 0
 
     def compute(self, ctx):
         batch = self.inp.receive().data
@@ -276,6 +287,9 @@ class AnsEncoderOp(hs.Operator):
         with self.device, runtime_stream, cp.cuda.Stream.from_external(runtime_stream):
             if batch.pipeline_ready:
                 cp.from_dlpack(batch.frames)   # exercise the runtime Tensor-to-CuPy handoff
+            elif self.max_scans and self.completed_scans >= self.max_scans:
+                self.release(int(batch.batch_id), self.consumer)
+                return
             else:
                 if batch.start_of_series:
                     self.series = parse_start(bytes(batch.start_metadata))
@@ -299,7 +313,9 @@ class AnsEncoderOp(hs.Operator):
                                                        device=self.device_id, stage="ans",
                                                        encode_interval_s=time.perf_counter() - self.started))
                     self.series = None
-                    if self.finite and (self.completion is None or self.completion.arrive()):
+                    self.completed_scans += 1
+                    if ((self.finite or self.completed_scans >= self.max_scans > 0)
+                            and (self.completion is None or self.completion.arrive())):
                         ctx.request_completion()
         self.release(int(batch.batch_id), self.consumer)
 
@@ -310,10 +326,12 @@ class ParallaxOp(hs.Operator):
     device_id = hs.Param(0)
 
     def __init__(self, *, runtime, ready=None, release=None, consumer=0,
-                 finite=True, completion=None):
+                 finite=True, completion=None, max_scans=0):
         super().__init__()
         self.runtime, self.ready, self.release = runtime, ready, release
         self.consumer, self.finite, self.completion = consumer, finite, completion
+        self.max_scans = max_scans
+        self.completed_scans = 0
         self.series = None
         self.received = 0
         self.published_ns = None    # the previous batch's publish time (OBF's share of the gap)
@@ -369,6 +387,8 @@ class ParallaxOp(hs.Operator):
                     if self.ready is not None:
                         self.ready.set()
                     return
+                if self.max_scans and self.completed_scans >= self.max_scans:
+                    return
                 if batch.start_of_series:
                     if self.series is not None:
                         raise ValueError("Parallax START arrived before END")
@@ -401,7 +421,9 @@ class ParallaxOp(hs.Operator):
                     stream.synchronize()
                     self.runtime.finish_series()
                     self.series = None
-                    if self.finite and (self.completion is None or self.completion.arrive()):
+                    self.completed_scans += 1
+                    if ((self.finite or self.completed_scans >= self.max_scans > 0)
+                            and (self.completion is None or self.completion.arrive())):
                         ctx.request_completion()
         finally:
             if self.release is not None:
@@ -414,10 +436,12 @@ class FrameAverageOp(hs.Operator):
     device_id = hs.Param(0)
 
     def __init__(self, *, runtime, ready=None, release=None, consumer=0,
-                 finite=True, completion=None):
+                 finite=True, completion=None, max_scans=0):
         super().__init__()
         self.runtime, self.ready, self.release = runtime, ready, release
         self.consumer, self.finite, self.completion = consumer, finite, completion
+        self.max_scans = max_scans
+        self.completed_scans = 0
         self.series = None
         self.received = 0
 
@@ -442,6 +466,8 @@ class FrameAverageOp(hs.Operator):
                     del view
                     if self.ready is not None:
                         self.ready.set()
+                    return
+                if self.max_scans and self.completed_scans >= self.max_scans:
                     return
                 if batch.start_of_series:
                     if self.series is not None:
@@ -469,7 +495,9 @@ class FrameAverageOp(hs.Operator):
                     stream.synchronize()
                     self.runtime.finish_series()
                     self.series = None
-                    if self.finite and (self.completion is None or self.completion.arrive()):
+                    self.completed_scans += 1
+                    if ((self.finite or self.completed_scans >= self.max_scans > 0)
+                            and (self.completion is None or self.completion.arrive())):
                         ctx.request_completion()
         finally:
             if self.release is not None:
