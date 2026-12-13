@@ -201,21 +201,25 @@ frame_average:
 ```
 
 The browser viewer shows the rolling mean from the last `window_s` seconds, refreshed no faster
-than `live_every`. The rolling window expires whole batches, so its edge is at batch granularity.
-It stores reduced batch sums rather than raw detector frames. Set `viewer_port: 0` to disable the
-browser viewer.
+than `live_every`. Each batch is reduced once, to a per-pixel sum shared by the window and the
+series mean. The window pools those sums into 32 time buckets, so its edge moves `window_s`/32
+(or a batch, if longer) at a time, and it holds at most 33 summed frames whatever the frame rate
+or `window_s`. Set `viewer_port: 0` to disable the browser viewer.
 `live_endpoint` optionally publishes the same snapshots over the shared live-stream protocol.
 With both frame-average and parallax viewers enabled, configure different ports.
 
 At END the full-series mean is saved as `frame_average.npy` and
 `frame_average_scanNNN.npy` in `out_dir`; the unnumbered file is replaced by each later series.
-The branch also samples every tenth frame for a BF-disk diameter and center estimate, recorded
-in `bf_disk.json` and `bf_disk_scanNNN.json`. The disk is the pixels above halfway between the
-background and the disk's level (both medians), with flagged and hot pixels left out; its
-diameter is that area's equivalent circle. Commissioning's partial-pixel fit (`calibrate`)
-remains the reference for the angular sampling; on soft-edged disks the two differ by about 1%. Those JSON files report an estimation error if the
-sample does not contain a measurable disk. The final partial series is saved on interrupted
-shutdown after device work has been synchronized.
+The BF disk's diameter and center are estimated on the series mean and recorded, with the
+pixels left out, in `bf_disk.json` and `bf_disk_scanNNN.json`, or an estimation error if no disk
+stands above the background. The disk is the pixels above halfway between the background and
+the disk's level (both medians), with flagged (dtype-maximum) and hot (above 5× the disk's
+level) pixels left out; its diameter is that area's equivalent circle. Commissioning's
+partial-pixel fit (`calibrate`) remains the reference for the angular sampling; on soft-edged
+disks the two differ by about 1%. The live view reports the same estimate on the rolling mean
+and shows the pixels left out at the image median, so that they do not set its colour scale;
+saved averages are unmodified. The final partial series is saved on interrupted shutdown after
+device work has been synchronized.
 
 ## HDF5 output
 

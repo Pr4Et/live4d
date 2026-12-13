@@ -42,15 +42,14 @@ class FrameAverageRuntime:
         self.shape = tuple(shape)
         self.window = FrameAverageWindow(self.settings["window_s"])
         self.total = None
-        self.probe_total = None
-        self.count = self.sample_count = self.seen = 0
+        self.top = np.inf
+        self.count = 0
         self.rounds += 1
         self.active = True
         self.last_publish = 0.0
 
     def feed(self, frames):
-        import cupy as cp
-
+        """Add a batch of detector frames (NumPy or CuPy; CuPy work runs on the current stream)."""
         if not self.active:
             raise ValueError("Frame-average frames without START")
         if tuple(frames.shape[1:]) != self.shape:
@@ -60,27 +59,17 @@ class FrameAverageRuntime:
             return
 
         now = time.perf_counter()
-        self.window.add(frames, timestamp=now)
-        batch_sum = frames.sum(axis=0, dtype=cp.float64)
+        # One reduction per batch, shared by the series total and the rolling window.
+        batch_sum = frames.sum(axis=0, dtype=np.float64)
         if self.total is None:
             self.total = batch_sum.copy()
+            if frames.dtype.kind in "ui":    # the detector flags defective pixels at its maximum
+                self.top = float(np.iinfo(frames.dtype).max)
         else:
             self.total += batch_sum
-        indices = np.arange(count, dtype=np.int64) + self.seen
-        chosen = np.flatnonzero(indices % 10 == 0)
-        probe_sum = None
-        if chosen.size:
-            sample = frames[chosen]
-            sample = cp.where(sample > 60000, 0, sample)
-            probe_sum = sample.sum(axis=0, dtype=cp.float64)
-            if self.probe_total is None:
-                self.probe_total = probe_sum.copy()
-            else:
-                self.probe_total += probe_sum
-            self.sample_count += int(chosen.size)
+        self.window.add(batch_sum, count, now)          # keeps batch_sum
 
         self.count += count
-        self.seen += count
         if now - self.last_publish >= self.settings["live_every"]:
             self.publish_view()
             self.last_publish = now
@@ -95,18 +84,18 @@ class FrameAverageRuntime:
         average = self.window.average()
         if average is None:
             return
-        image = np.asarray(self._host(average), dtype=np.float32)[None, ...]
+        image = np.asarray(self._host(average), dtype=np.float32)
         meta = {"frame_count": self.window.frame_count,
                 "frame_average_window_s": self.window.window_seconds}
-        probe = self.window.probe()
-        if probe is not None:
-            try:
-                diameter, center, _ = estimate_bf_disk(self._host(probe))
-                meta.update(bf_diameter_px=diameter, bf_radius_px=diameter / 2,
-                            bf_center_px=list(center))
-            except ValueError as exc:
-                meta["bf_disk_error"] = str(exc)
-        self.publisher.publish(image, final=final, channels=["frame_average"], meta=meta)
+        try:
+            diameter, center, bad = estimate_bf_disk(image, top=self.top)
+            meta.update(bf_diameter_px=diameter, bf_radius_px=diameter / 2,
+                        bf_center_px=list(center), bad_pixels=int(bad.sum()))
+            # Shown at the median, so that a few bad pixels do not set the colour scale.
+            image = np.where(bad, np.median(image), image).astype(np.float32)
+        except ValueError as exc:
+            meta["bf_disk_error"] = str(exc)
+        self.publisher.publish(image[None], final=final, channels=["frame_average"], meta=meta)
 
     def finish_series(self, *, interrupted=False):
         if not self.active:
@@ -117,25 +106,24 @@ class FrameAverageRuntime:
 
         out = Path(self.settings["out_dir"])
         out.mkdir(parents=True, exist_ok=True)
-        image = np.asarray(self._host(self.total / self.count), dtype=np.float32)
+        mean = self._host(self.total) / self.count
+        image = mean.astype(np.float32)
         np.save(out / "frame_average.npy", image)
         np.save(out / f"frame_average_scan{self.rounds:03d}.npy", image)
         result = {"frame_count": self.count, "detector_shape": list(self.shape),
-                  "probe_sample_count": self.sample_count,
-                  "measurement_method": "half-level area diameter and centroid; hot pixels "
-                                        "left out",
-                  "saturation_threshold": 60000, "sample_stride": 10,
+                  "measurement_method": "half-level area diameter and centroid of the series "
+                                        "mean; flagged and hot pixels left out",
                   "interrupted": bool(interrupted)}
-        if self.probe_total is not None:
-            try:
-                diameter, (row, col), _ = estimate_bf_disk(
-                    self._host(self.probe_total / self.sample_count))
-                result.update(bf_diameter_px=diameter, bf_radius_px=diameter / 2,
-                              bf_center_row_px=row, bf_center_col_px=col)
-                print(f"[frame-average] measured BF diameter={diameter:.2f} px "
-                      f"center(row,col)=({row:.2f},{col:.2f})", flush=True)
-            except ValueError as exc:
-                result["bf_disk_error"] = str(exc)
+        try:
+            diameter, (row, col), bad = estimate_bf_disk(mean, top=self.top)
+            result.update(bf_diameter_px=diameter, bf_radius_px=diameter / 2,
+                          bf_center_row_px=row, bf_center_col_px=col,
+                          bad_pixels=np.argwhere(bad).tolist())
+            print(f"[frame-average] measured BF diameter={diameter:.2f} px "
+                  f"center(row,col)=({row:.2f},{col:.2f}); left out {int(bad.sum())} "
+                  "flagged or hot pixels", flush=True)
+        except ValueError as exc:
+            result["bf_disk_error"] = str(exc)
         (out / "bf_disk.json").write_text(json.dumps(result, indent=2) + "\n")
         (out / f"bf_disk_scan{self.rounds:03d}.json").write_text(
             json.dumps(result, indent=2) + "\n")

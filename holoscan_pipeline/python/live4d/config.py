@@ -101,8 +101,6 @@ class PipelineConfig:
             value = frame_average[key]
             if (type(value) not in (int, float) or not math.isfinite(value) or value <= 0):
                 raise ValueError(f"frame_average.{key} must be positive and finite")
-        if frame_average["window_s"] / 100 == 0:
-            raise ValueError("frame_average.window_s is too small")
         if type(frame_average["viewer_port"]) is not int or not 0 <= frame_average["viewer_port"] <= 65535:
             raise ValueError("frame_average.viewer_port must be between 0 and 65535")
         if not isinstance(frame_average["viewer_host"], str) or not frame_average["viewer_host"]:

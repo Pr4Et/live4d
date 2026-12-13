@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pytest
 
@@ -7,22 +9,48 @@ from live4d.config import PipelineConfig
 from live4d.frame_average import FrameAverageRuntime
 
 
+def add(window, value, count, timestamp):
+    """A batch of `count` frames of `value`, reduced as the runtime reduces it."""
+    frames = np.full((count, 2, 2), value, dtype=np.uint16)
+    window.add(frames.sum(axis=0, dtype=np.float64), count, timestamp)
+
+
 def test_window_averages_batches_and_expires_at_batch_granularity():
     window = FrameAverageWindow(1.0)
-    window.add(np.full((2, 2, 2), 4, dtype=np.uint16), timestamp=0.005)
-    window.add(np.full((1, 2, 2), 9, dtype=np.uint16), timestamp=0.505)
+    add(window, 4, 2, 0.005)
+    add(window, 9, 1, 0.505)
 
-    np.testing.assert_array_equal(window.average(), np.full((2, 2), 17 / 3, dtype=np.float32))
-    np.testing.assert_array_equal(window.probe(), np.full((2, 2), 4.0))
+    np.testing.assert_array_equal(window.average(), np.full((2, 2), 17 / 3))
     assert window.frame_count == 3
 
-    window.add(np.full((1, 2, 2), 5, dtype=np.uint16), timestamp=1.006)
+    add(window, 5, 1, 1.006)
     np.testing.assert_array_equal(window.average(), np.full((2, 2), 7.0))
     assert window.frame_count == 2
-    assert window.probe() is None
 
-    window.add(np.full((1, 2, 2), 7, dtype=np.uint16), timestamp=1.506)
+    add(window, 7, 1, 1.506)
     np.testing.assert_array_equal(window.average(), np.full((2, 2), 6.0))
+
+
+def test_window_pools_batches_into_buckets_that_expire_together():
+    window = FrameAverageWindow(1.0, buckets=4)                 # 0.25 s buckets
+    for value, t in ((1, 0.0), (2, 0.1), (3, 0.2), (8, 0.3)):  # the first three share a bucket
+        add(window, value, 1, t)
+    np.testing.assert_array_equal(window.average(), np.full((2, 2), 3.5))
+
+    add(window, 10, 1, 1.05)                                    # the first bucket leaves whole
+    np.testing.assert_array_equal(window.average(), np.full((2, 2), 9.0))
+    assert window.frame_count == 2
+
+
+def test_window_memory_does_not_grow_with_the_batch_rate():
+    window = FrameAverageWindow(0.1, buckets=32)
+    values = np.arange(10_000) % 7
+    for i, value in enumerate(values):                          # 10 kHz of batches for 1 s
+        add(window, value, 1, i * 1e-4)
+    assert len(window._buckets) <= 33
+    kept = window.frame_count                                   # the window less up to a bucket
+    assert 1000 - 0.1 / 32 / 1e-4 - 1 <= kept <= 1001
+    np.testing.assert_allclose(window.average(), np.full((2, 2), values[-kept:].mean()))
 
 
 def test_estimate_bf_disk_returns_diameter_and_row_column_center():
@@ -67,23 +95,37 @@ def test_estimate_bf_disk_rejects_an_empty_threshold_mask():
         estimate_bf_disk(np.zeros((8, 8), dtype=np.float32))
 
 
-def test_runtime_publishes_rolling_detector_image_and_probe_metadata():
+def test_runtime_measures_the_series_and_hides_bad_pixels_in_the_live_view(tmp_path):
     class Publisher:
         def publish(self, image, **metadata):
-            self.image = image
-            self.metadata = metadata
+            self.image, self.metadata = image, metadata
 
-    runtime = FrameAverageRuntime(PipelineConfig())
+    center, radius = (40.2, 50.6), 25.4
+    # Integer frames whose mean is the reference image to within 1/64 (no shot-noise bias).
+    target = 0.05 + 4.0 * disk_fraction(96, center, radius)
+    frames = np.diff(np.floor(target * np.arange(65)[:, None, None]), axis=0).astype(np.uint16)
+    frames[:, 61, 90] = 60                                     # hot
+    frames[:, 5, 5] = 65535                                    # flagged
+
+    runtime = FrameAverageRuntime(PipelineConfig(frame_average=dict(
+        enabled=True, window_s=10.0, viewer_port=0, out_dir=str(tmp_path))))
     runtime.publisher = Publisher()
-    runtime.start_series((32, 32))
-    probe = np.zeros((32, 32), dtype=np.float64)
-    probe[12:20, 10:18] = 100
-    runtime.window.add(np.stack((probe, probe)), timestamp=10.0)
+    runtime.start_series((96, 96))
+    runtime.feed(frames[:40])
+    runtime.feed(frames[40:])
+    runtime.finish_series()
 
-    runtime.publish_view(final=True)
+    np.testing.assert_allclose(np.load(tmp_path / "frame_average_scan001.npy"),
+                               frames.mean(axis=0), rtol=1e-6)
+    result = json.loads((tmp_path / "bf_disk_scan001.json").read_text())
+    assert result["frame_count"] == 64
+    assert (result["bf_center_row_px"], result["bf_center_col_px"]) == pytest.approx(center, abs=0.1)
+    assert result["bf_radius_px"] == pytest.approx(radius, abs=0.1)
+    assert result["bad_pixels"] == [[5, 5], [61, 90]]
 
-    np.testing.assert_array_equal(runtime.publisher.image, probe[None].astype(np.float32))
-    assert runtime.publisher.metadata["channels"] == ["frame_average"]
-    assert runtime.publisher.metadata["final"] is True
-    assert runtime.publisher.metadata["meta"]["frame_count"] == 2
-    assert "bf_diameter_px" in runtime.publisher.metadata["meta"]
+    shown = runtime.publisher.image[0]
+    meta = runtime.publisher.metadata
+    assert meta["channels"] == ["frame_average"] and meta["final"] is True
+    assert meta["meta"]["frame_count"] == 64 and meta["meta"]["bad_pixels"] == 2
+    assert meta["meta"]["bf_radius_px"] == pytest.approx(radius, abs=0.1)
+    assert shown[61, 90] == shown[5, 5] == np.float32(np.median(frames.mean(axis=0)))
