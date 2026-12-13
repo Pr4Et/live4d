@@ -147,11 +147,13 @@ class PipelineApp:
                 members.append(clock)
             graph.partition("parallax").add(*members)
         if frame_average:
-            runtime = self.frame_average_runtime
+            # Its own name: hs.compile constructs the operators again, after this point, so a
+            # shared `runtime` would hand the parallax operator this branch's runtime.
+            average_runtime = self.frame_average_runtime
 
             class BoundFrameAverage(FrameAverageOp):
                 def __init__(self):
-                    super().__init__(runtime=runtime, ready=ready, release=release,
+                    super().__init__(runtime=average_runtime, ready=ready, release=release,
                                      consumer=1 + writing + encoding + parallax,
                                      finite=finite, completion=completion, max_scans=max_scans)
 

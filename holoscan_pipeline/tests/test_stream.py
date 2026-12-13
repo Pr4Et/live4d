@@ -864,6 +864,21 @@ def test_frame_average_is_independent_and_resets_for_changed_detector_geometry(t
     assert np.load(tmp_path / "frame_average.npy").shape == (192, 192)
 
 
+def test_parallax_and_frame_average_run_together(tmp_path):
+    """Each branch must get its own runtime when both are enabled."""
+    pytest.importorskip("torch")
+    _, results, plan, _ = run_series(
+        [(1, list(range(8)), (96, 96)), (2, list(range(8)), (192, 192))], scan=(4, 2), service=True,
+        parallax=dict(_PARALLAX, accumulate="scan", out_dir=str(tmp_path / "px"), live_every=100),
+        frame_average=dict(enabled=True, viewer_port=0, out_dir=str(tmp_path / "fa")),
+        pixels=series_pixels)
+    assert plan.ok and [result["images"] for result in results] == [8, 8]
+    for scan, shape in ((1, (96, 96)), (2, (192, 192))):
+        assert (tmp_path / f"px/parallax_recon_scan{scan:03d}.npy").is_file()
+        expected = np.mean([series_pixels(scan, i, shape) for i in range(8)], axis=0)
+        np.testing.assert_allclose(np.load(tmp_path / f"fa/frame_average_scan{scan:03d}.npy"),
+                                   expected, rtol=1e-6)
+
 
 def test_parallax_live_http_tuning_applies_on_runtime_callback(tmp_path):
     pytest.importorskip("torch")
