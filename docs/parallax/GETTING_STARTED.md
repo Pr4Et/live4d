@@ -200,20 +200,10 @@ python -m live4d.parallax.tools.calibrate scan.dstream --energy 300000 --semiang
   --scan-sampling 1.5 --out sessions/2026-12-01/cal --template pipeline.yaml
 ```
 
-You can put detector orientation aliases in the template's `parallax:` block. Commissioning
-uses them to choose the fit handedness and rotation twin; the same entries are preserved in
-`pipeline.yaml` and resolved when the live parallax config loads:
-
-```yaml
-parallax:
-  ARINA_commercial: true       # true → flip_cols false; false (prototype) → true
-  ARINA_direction: left_to_column  # left_to_column → 0° twin; right_to_column → 180° twin
-```
-
-The generated `rotation` remains the measured angle on the chosen twin, not necessarily exactly
-0° or 180°. Without commissioning, the direction entry selects the equivalent representation
-of the configured rotation (including the matching C10/C12 sign change), so the aliases also
-affect direct live runs. See the [parallax settings reference](GUIDE.md#arina-orientation-aliases).
+On an ARINA, give the fit the [orientation presets](GUIDE.md#arina-orientation-presets), so
+that it reports the right handedness and twin; for example, for a commercial ARINA installed
+right to column, add `--flip-cols off --rotation-prior 180`. The `rotation` written is the
+measured angle on that twin, not exactly 0° or 180°.
 
 **What it measures** (from the frames alone):
 - the bright-field disk's centre and radius, and the flagged and hot pixels;
@@ -329,8 +319,8 @@ parallax:
   dc_correct: false
   phase_flip_polarity: bright_field
   phase_flip_keep_amplitude: auto
-  ARINA_commercial: true   
-  ARINA_direction: left_to_column #or right_to_column according to installed position
+  flip_cols: false             # commercial ARINA; true for the prototype (orientation presets)
+  rotation: 0                  # installed left to column; 180 right to column
 ```
 
 On the Gd₂O₃ recording at Ns = 700/127 (fractional), Live4D's image equals a port of the

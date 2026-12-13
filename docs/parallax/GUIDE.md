@@ -40,21 +40,27 @@ There are no production defaults for these values. `scan.width/height`, `device`
 reconstruction is built per START. Persistent modes reject changes to scan or detector
 geometry; their acquisition calibration must remain appropriate for the detector mode.
 
-### ARINA orientation aliases
+### ARINA orientation presets
 
-The optional `parallax.ARINA_commercial` boolean maps `true` to
-`flip_cols: false` and `false` (prototype) to `flip_cols: true`. `parallax.ARINA_direction`
-accepts `left_to_column` or `right_to_column`, selecting the equivalent rotation/defocus twin
-nearest 0° or 180° respectively. It does not force a calibrated angle to exactly 0° or 180°:
-the measured angle is retained when it is already on that twin. For a manually written YAML
-whose numeric rotation is on the other twin, loading the config changes rotation by 180° and
-negates C10 and C12, preserving the parallax shifts. If `rotation` is omitted, the direction
-supplies 0° or 180°. Use these aliases instead of `detector_layout`; they cannot be combined.
+The column flip and the rotation's twin are set by the detector and how it is installed, so they
+stay the same on one instrument. The reported presets for an ARINA (with SavvyScan and most
+other scan generators):
 
-Commissioning reads these optional entries from its `--template`: `ARINA_commercial` fixes the
-handedness used by the fit, and `ARINA_direction` supplies its rotation prior. Explicit
-`--flip-cols on|off` must agree with the template's commercial flag. An explicit
-`--rotation-prior` may refine the chosen twin, but is rejected if it selects the opposite one.
+| Detector | `flip_cols` |
+| --- | --- |
+| commercial ARINA | `false` |
+| prototype ARINA | `true` |
+
+| Installed position | `rotation` |
+| --- | --- |
+| left to column | near 0° |
+| right to column | near 180° |
+
+Commissioning measures the exact angle: give it the presets as `--flip-cols off|on` and
+`--rotation-prior 0|180`, so that the fit reports that twin. The shifts alone cannot tell
+(C10, C12, θ) from (−C10, −C12, θ + 180°), so a hand-written `rotation` about 180° from the preset
+matches the data only with `defocus` and `c12` negated. If that is what the image needs, check
+the defocus sign convention rather than keeping both.
 
 `python -m live4d.parallax.tools.calibrate` measures `center`, `flip_cols`, `rotation`,
 `defocus`, `c12`/`phi12` and, if not given, `angular_sampling` from one recorded scan, and
@@ -267,7 +273,8 @@ With `sync`, `normalize: true` and `dc_correct: false`, the image is the shadow 
 count-averaged tiling (`tests/parallax/test_shadow_montage.py` holds a port of its code as the
 oracle). [Getting started](GETTING_STARTED.md#for-shadow-montage-users) has the mapping.
 
-An easy way to fix detector orientation (with Savvyscan and most other scanners) is using `ARINA_commercial: true` (false for the prototype) and `ARINA_direction: "left_to_column" or "right_to_column`.   
+For an ARINA, the [orientation presets](#arina-orientation-presets) give `flip_cols` and the
+rotation's twin.
 
 ## At the microscope
 
