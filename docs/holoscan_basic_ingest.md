@@ -210,7 +210,10 @@ With both frame-average and parallax viewers enabled, configure different ports.
 At END the full-series mean is saved as `frame_average.npy` and
 `frame_average_scanNNN.npy` in `out_dir`; the unnumbered file is replaced by each later series.
 The branch also samples every tenth frame for a BF-disk diameter and center estimate, recorded
-in `bf_disk.json` and `bf_disk_scanNNN.json`. Those JSON files report an estimation error if the
+in `bf_disk.json` and `bf_disk_scanNNN.json`. The disk is the pixels above halfway between the
+background and the disk's level (both medians), with flagged and hot pixels left out; its
+diameter is that area's equivalent circle. Commissioning's partial-pixel fit (`calibrate`)
+remains the reference for the angular sampling; on soft-edged disks the two differ by about 1%. Those JSON files report an estimation error if the
 sample does not contain a measurable disk. The final partial series is saved on interrupted
 shutdown after device work has been synchronized.
 

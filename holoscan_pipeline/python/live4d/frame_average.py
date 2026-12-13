@@ -101,7 +101,7 @@ class FrameAverageRuntime:
         probe = self.window.probe()
         if probe is not None:
             try:
-                diameter, center = estimate_bf_disk(self._host(probe), clip_saturated=False)
+                diameter, center, _ = estimate_bf_disk(self._host(probe))
                 meta.update(bf_diameter_px=diameter, bf_radius_px=diameter / 2,
                             bf_center_px=list(center))
             except ValueError as exc:
@@ -122,13 +122,14 @@ class FrameAverageRuntime:
         np.save(out / f"frame_average_scan{self.rounds:03d}.npy", image)
         result = {"frame_count": self.count, "detector_shape": list(self.shape),
                   "probe_sample_count": self.sample_count,
-                  "measurement_method": "threshold-area diameter; intensity-weighted centroid",
+                  "measurement_method": "half-level area diameter and centroid; hot pixels "
+                                        "left out",
                   "saturation_threshold": 60000, "sample_stride": 10,
                   "interrupted": bool(interrupted)}
         if self.probe_total is not None:
             try:
-                diameter, (row, col) = estimate_bf_disk(
-                    self._host(self.probe_total / self.sample_count), clip_saturated=False)
+                diameter, (row, col), _ = estimate_bf_disk(
+                    self._host(self.probe_total / self.sample_count))
                 result.update(bf_diameter_px=diameter, bf_radius_px=diameter / 2,
                               bf_center_row_px=row, bf_center_col_px=col)
                 print(f"[frame-average] measured BF diameter={diameter:.2f} px "

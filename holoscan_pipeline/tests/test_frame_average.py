@@ -29,10 +29,37 @@ def test_estimate_bf_disk_returns_diameter_and_row_column_center():
     image = np.zeros((32, 32), dtype=np.float64)
     image[12:20, 10:18] = 100
 
-    diameter, center = estimate_bf_disk(image)
+    diameter, center, bad = estimate_bf_disk(image)
 
     assert diameter == pytest.approx(2 * np.sqrt(64 / np.pi))
     assert center == pytest.approx((15.5, 13.5))
+    assert not bad.any()
+
+
+def disk_fraction(n, center, radius, oversample=8):
+    """Each pixel's covered fraction of a disk, by oversampling (independent of the estimate)."""
+    sub = (np.arange(n * oversample) + 0.5) / oversample - 0.5
+    rows, cols = np.meshgrid(sub, sub, indexing="ij")
+    inside = np.hypot(rows - center[0], cols - center[1]) <= radius
+    return inside.reshape(n, oversample, n, oversample).mean(axis=(1, 3))
+
+
+@pytest.mark.parametrize("n", [96, 192])
+def test_estimate_bf_disk_leaves_out_hot_and_flagged_pixels(n):
+    """The Gd2O3 recordings' hot pixels made the threshold-at-mid-range estimate a 1 px disk."""
+    scale = n / 96
+    center, radius = (47.3 * scale, 52.7 * scale), 29.9 * scale
+    image = 0.05 + 3.0 * disk_fraction(n, center, radius)
+    hot = [(round(61 * scale), round(90 * scale)), (round(75 * scale), round(88 * scale))]
+    for pixel in hot:
+        image[pixel] = 40.0                                     # bright but not saturated
+    image[5, 5] = 65535.0                                       # flagged
+
+    diameter, found, bad = estimate_bf_disk(image, top=65535)
+
+    assert diameter / 2 == pytest.approx(radius, abs=0.1)
+    assert found == pytest.approx(center, abs=0.1)
+    assert sorted(map(tuple, np.argwhere(bad).tolist())) == sorted([(5, 5), *hot])
 
 
 def test_estimate_bf_disk_rejects_an_empty_threshold_mask():

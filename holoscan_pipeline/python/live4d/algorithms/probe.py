@@ -1,34 +1,37 @@
 """Numerical helpers for estimating a bright-field disk from detector images."""
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 
 def estimate_bf_disk(
-    probe: np.ndarray, *, clip_saturated: bool = True
-) -> tuple[float, tuple[float, float]]:
-    """Return threshold-area diameter and intensity-weighted center as (row, column) px."""
+    probe: np.ndarray, *, top: float = np.inf
+) -> tuple[float, tuple[float, float], np.ndarray]:
+    """Diameter and (row, column) centre of the bright-field disk on a mean detector image, and
+    the mask of the pixels left out.
+
+    The disk is the pixels above halfway between the background and the disk's level, and its
+    diameter is the diameter of a circle of that area. Both levels are medians, and pixels at the
+    frames' dtype maximum `top` (flagged by the detector) or above 5× the disk's level (hot) are
+    left out, so that a few bright pixels cannot stand in for the disk."""
     image = np.asarray(probe, dtype=np.float64)
     if image.ndim != 2:
         raise ValueError(f"Expected a 2D probe image, got shape {image.shape}")
-    image = np.nan_to_num(image, nan=0.0, posinf=0.0, neginf=0.0)
-    if clip_saturated:
-        image = np.where(image > 60000, 0.0, image)
-
-    midpoint = 0.5 * (float(image.max()) + float(image.min()))
-    mask = image > midpoint
-    area = int(mask.sum())
-    if area == 0:
+    usable = np.isfinite(image) & (image < top - 0.5)
+    if not usable.any():
         raise ValueError("Could not determine the bright-field disk.")
-    diameter = 2.0 * np.sqrt(area / np.pi)
-
-    weighted = image * mask
-    total = float(weighted.sum())
-    if total <= 0:
-        raise ValueError("Could not determine the bright-field disk center.")
-    row_axis = np.arange(image.shape[0], dtype=np.float64) - (image.shape[0] - 1) / 2.0
-    col_axis = np.arange(image.shape[1], dtype=np.float64) - (image.shape[1] - 1) / 2.0
-    row_grid, col_grid = np.meshgrid(row_axis, col_axis, indexing="ij")
-    center_row = float((row_grid * weighted).sum() / total + (image.shape[0] - 1) / 2.0)
-    center_col = float((col_grid * weighted).sum() / total + (image.shape[1] - 1) / 2.0)
-    return float(diameter), (center_row, center_col)
+    low, high = np.percentile(image[usable], (1, 99))
+    bright = usable & (image > 0.5 * (low + high))
+    dark = usable & ~bright
+    if high <= low or not bright.any() or not dark.any():
+        raise ValueError("Could not determine the bright-field disk.")
+    level, background = float(np.median(image[bright])), float(np.median(image[dark]))
+    bad = ~usable | (image > 5 * level)
+    disk = ~bad & (image > 0.5 * (background + level))
+    area = int(disk.sum())
+    if not area or level <= background:
+        raise ValueError("Could not determine the bright-field disk.")
+    rows, cols = np.nonzero(disk)
+    return 2.0 * math.sqrt(area / math.pi), (float(rows.mean()), float(cols.mean())), bad
