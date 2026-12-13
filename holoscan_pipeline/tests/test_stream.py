@@ -79,7 +79,7 @@ def image_message(image_id, value, shape=(96, 96), pixels=None):
 def run_series(series, *, batch_size=4, scan=(4, 2), service=False, delay=False,
                processing_delay=0, queue_depth=4, defer_readback=False, expect_error=False,
                appendices=None, placements=None, writer=None, pixels=None, encoder=None, parallax=None,
-               frame_average=None, batch_hook=None, after_series=None, max_scans=0):
+               frame_average=None, batch_hook=None, after_series=None, max_scans=0, seconds=None):
     observed, results, errors, starts, batch_shapes = [], [], [], [], []
     appendices = appendices or {}
     context = zmq.Context()
@@ -113,7 +113,8 @@ def run_series(series, *, batch_size=4, scan=(4, 2), service=False, delay=False,
     config = PipelineConfig(batch_size=batch_size, queue_depth=queue_depth,
                             scan=dict(width=scan[0], height=scan[1]),
                             execute=dict(mode="service" if service else "finite",
-                                         seconds=3 if service else 10, max_scans=max_scans),
+                                         seconds=(3 if service else 10) if seconds is None else seconds,
+                                         max_scans=max_scans),
                             zmq=dict(endpoint=f"tcp://127.0.0.1:{port}"),
                             writer=dict(writer or {}, enabled=writer is not None),
                             encoder=dict(enabled=encoder is not None),
@@ -127,7 +128,8 @@ def run_series(series, *, batch_size=4, scan=(4, 2), service=False, delay=False,
         except BaseException as error:
             errors.append(error)
 
-    thread = threading.Thread(target=receive)
+    # A daemon: a run that fails to end must fail its test, not keep pytest from exiting.
+    thread = threading.Thread(target=receive, daemon=True)
     thread.start()
     try:
         assert app.ready.wait(20), errors
@@ -250,8 +252,9 @@ def test_consecutive_empty_partial_series_and_scan_gaps(capfd):
 
 
 def test_service_stops_after_configured_number_of_scans():
+    # No deadline: the run must end by itself, through the completion latch.
     _, results, _, _ = run_series(
-        [(1, [0, 1]), (2, []), (3, [0])], service=True, max_scans=2)
+        [(1, [0, 1]), (2, []), (3, [0])], service=True, max_scans=2, seconds=0)
     assert [result["series_id"] for result in results] == [1, 2]
 
 
@@ -259,12 +262,32 @@ def test_service_parallax_saves_only_counted_scans(tmp_path):
     pytest.importorskip("torch")
     settings = dict(_PARALLAX, accumulate="scan", out_dir=str(tmp_path), live_every=100)
     series = [(sid, list(range(8)), (96, 96)) for sid in (1, 2, 3)]
-    _, results, _, _ = run_series(series, scan=(4, 2), service=True, max_scans=2,
+    _, results, _, _ = run_series(series, scan=(4, 2), service=True, max_scans=2, seconds=0,
                                   parallax=settings, pixels=series_pixels)
     assert [result["series_id"] for result in results] == [1, 2]
     assert (tmp_path / "parallax_recon_scan001.npy").is_file()
     assert (tmp_path / "parallax_recon_scan002.npy").is_file()
     assert not (tmp_path / "parallax_recon_scan003.npy").exists()
+
+
+def test_service_max_scans_ends_every_branch_by_itself(tmp_path):
+    """Writer, parallax and frame average all count the scans; the last one ends the run."""
+    pytest.importorskip("torch")
+    series = [(1, list(range(8)), (96, 96)), (2, list(range(8)), (192, 192)),
+              (3, list(range(8)), (96, 96))]
+    _, results, _, _ = run_series(
+        series, scan=(4, 2), service=True, max_scans=2, seconds=0, pixels=series_pixels,
+        writer=dict(output_dir=str(tmp_path / "h5")),
+        parallax=dict(_PARALLAX, accumulate="scan", out_dir=str(tmp_path / "px"), live_every=100),
+        frame_average=dict(enabled=True, viewer_port=0, out_dir=str(tmp_path / "fa")))
+    assert [result["series_id"] for result in results] == [1, 2]
+    assert sorted(p.name for p in (tmp_path / "h5").glob("*_master.h5")) == [
+        "series_1_master.h5", "series_2_master.h5"]
+    assert sorted(p.name for p in (tmp_path / "px").glob("parallax_recon_scan*.npy")) == [
+        "parallax_recon_scan001.npy", "parallax_recon_scan002.npy"]
+    assert sorted(p.name for p in (tmp_path / "fa").glob("frame_average_scan*.npy")) == [
+        "frame_average_scan001.npy", "frame_average_scan002.npy"]
+    assert np.load(tmp_path / "fa/frame_average_scan002.npy").shape == (192, 192)
 
 
 def test_deferred_readback_preserves_many_batches_and_totals():
