@@ -474,6 +474,7 @@ def _device(name: str | None) -> str:
 
 def run(recording: Path, args: argparse.Namespace, out: Path, log=print) -> Calibration:
     """Calibrate `recording` with the parsed `add_calibration_args` options; write into `out`."""
+    import yaml
     meta = recording_metadata(recording)
     for line in describe_start(meta):
         log(f"[calibrate] START: {line}")
@@ -486,9 +487,13 @@ def run(recording: Path, args: argparse.Namespace, out: Path, log=print) -> Cali
     if args.refine_lattice:
         log("[calibrate] --refine-lattice: check its curve in calibration.png before trusting it")
     flip = {"measure": None, "on": True, "off": False}[args.flip_cols]
+    rotation_prior = args.rotation_prior
+    if rotation_prior is None and args.template is not None:
+        template = yaml.safe_load(args.template.read_text()) or {}
+        rotation_prior = (template.get("parallax") or {}).get("rotation_prior")
     cal = calibrate(file_batches(recording), scan, args.energy, args.semiangle,
                     args.angular_sampling, args.scan_sampling,
-                    rotation_prior=args.rotation_prior, flip_cols=flip, group=args.group,
+                    rotation_prior=rotation_prior, flip_cols=flip, group=args.group,
                     mean_every=args.mean_every, lowpass=args.lowpass,
                     max_iterations=args.max_iterations, loss=args.loss, bootstrap=args.bootstrap,
                     refine=args.refine_lattice,

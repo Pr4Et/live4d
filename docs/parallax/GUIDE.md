@@ -57,7 +57,7 @@ other scan generators):
 | right to column | near 180° |
 
 Commissioning measures the exact angle: give it the presets as `--flip-cols off|on` and
-`--rotation-prior 0|180`, so that the fit reports that twin. The shifts alone cannot tell
+`--rotation-prior 0|180`, so that the fit reports that twin (in yaml settings: flip_cols and rotation_prior). The shifts alone cannot tell
 (C10, C12, θ) from (−C10, −C12, θ + 180°), so a hand-written `rotation` about 180° from the preset
 matches the data only with `defocus` and `c12` negated. If that is what the image needs, check
 the defocus sign convention rather than keeping both.

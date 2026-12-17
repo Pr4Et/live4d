@@ -3,7 +3,7 @@ import math
 
 DEFAULTS = dict(
     enabled=False, energy=None, semiangle=None, angular_sampling=None, scan_sampling=None,
-    defocus=None, rotation=None, center=None, c12=None, phi12=None, upsampling=1,
+    defocus=None, rotation=None, rotation_prior=None, center=None, c12=None, phi12=None, upsampling=1,
     flip_cols=False, detector_layout=None, subtract_frame_mean=False,
     phase_flip=True, dc_correct=True, normalize=False, coverage=False,
     lowpass=None, highpass=None, butterworth_order=12, suppress_nyquist="auto", band_limit=False,
@@ -30,7 +30,7 @@ def validate(settings):
         missing = [key for key in required if values[key] is None]
         if missing:
             raise ValueError("parallax requires acquisition settings: " + ", ".join(missing))
-    for key in (*required, "c12", "phi12", "lowpass", "highpass", "pass_average", "live_every"):
+    for key in (*required, "rotation_prior", "c12", "phi12", "lowpass", "highpass", "pass_average", "live_every"):
         value = values[key]
         if value is not None and (type(value) not in (int, float) or not math.isfinite(value)):
             raise ValueError(f"parallax.{key} must be finite")

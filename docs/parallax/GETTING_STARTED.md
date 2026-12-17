@@ -319,8 +319,9 @@ parallax:
   dc_correct: false
   phase_flip_polarity: bright_field
   phase_flip_keep_amplitude: auto
-  flip_cols: false             # commercial ARINA; true for the prototype (orientation presets)
-  rotation: 0                  # installed left to column; 180 right to column
+  flip_cols: false             # false for commercial ARINA; true for the prototype (orientation presets)
+  rotation_prior: 0                  # 0 if ARINA installed left to column; 180 right to column (used in commission)
+  rotation: 0						 # calibrated by commission (orientation presets)
 ```
 
 On the Gd₂O₃ recording at Ns = 700/127 (fractional), Live4D's image equals a port of the

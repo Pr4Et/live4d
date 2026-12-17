@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+import yaml
 from pathlib import Path
 
 from live4d.parallax.tools import calibrate as calibrate_tool
@@ -87,6 +88,12 @@ def main(argv: list[str] | None = None):
             log(f"[commission] recorded {n} images")
             if n == 0:
                 raise SystemExit("[commission] no images recorded")
+        if args.template is not None and args.rotation_prior is None:
+            with args.template.open(encoding="utf-8") as f:
+                template = yaml.safe_load(f) or {}
+            parallax = template.get("parallax") or {}
+            args.rotation_prior = parallax.get("rotation_prior")
+            
         cal = calibrate_tool.run(source, args, out, log=log)
         if cal.verdict["valid"]:
             cfg = out / ("pipeline.yaml" if args.template else "calibration.yaml")
